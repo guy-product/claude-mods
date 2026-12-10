@@ -1,0 +1,46 @@
+{
+  "name": "auto-title",
+  "version": "0.1.0",
+  "description": "Names an untitled session from its first real prompt and renames it as the work moves on, never over a title set by hand.",
+  "author": {
+    "name": "guyproductmanagement-lab"
+  },
+  "license": "MIT",
+  "keywords": [
+    "titles",
+    "session",
+    "rename",
+    "mod"
+  ],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "model": {
+      "type": "string",
+      "title": "Title model",
+      "description": "The model id that writes session titles.",
+      "required": false,
+      "default": "claude-haiku-5-5"
+    },
+    "learnFromComments": {
+      "type": "boolean",
+      "title": "Learn from comments on titles",
+      "description": "A prompt that comments on the session title (\"the title should be X\", \"bad title\", \"keep the title\") is appended verbatim, with the date, to the title rules file and acted on.",
+      "required": false,
+      "default": true
+    },
+    "rulesFile": {
+      "type": "string",
+      "title": "Title rules file",
+      "description": "The markdown file of title rules the model reads: an absolute path, or a path under your home folder. The default goes under CLAUDE_CONFIG_DIR when that is set. Created from the bundled seed rules on the first comment on a title.",
+      "required": false,
+      "default": "~/.claude/auto-title/titles.md"
+    },
+    "examplesKept": {
+      "type": "number",
+      "title": "Example lines kept",
+      "description": "How many bullet lines under an \"Examples\" heading in the rules file go to the model, newest (last) kept. 0 sends them all.",
+      "required": false,
+      "default": 0
+    }
+  }
+}

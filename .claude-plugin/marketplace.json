@@ -1,0 +1,24 @@
+{
+  "name": "claude-mods",
+  "description": "Small standalone Claude Code mods. Each works on its own, with no setup beyond install.",
+  "owner": {
+    "name": "guyproductmanagement-lab"
+  },
+  "plugins": [
+    {
+      "name": "locks",
+      "source": "./plugins/locks",
+      "description": "A lock table in locks.json that asks or denies matching tool calls, hard blocks on destructive git commands, and an optional log of the permission prompts you see."
+    },
+    {
+      "name": "command-fixes",
+      "source": "./plugins/command-fixes",
+      "description": "Rewrites known-bad Bash commands for zsh, macOS and Git Bash before they run, and writes out one-off variables and simple loops so allow rules match."
+    },
+    {
+      "name": "auto-title",
+      "source": "./plugins/auto-title",
+      "description": "Names an untitled session from its first real prompt and renames it as the work moves on, never over a title set by hand."
+    }
+  ]
+}

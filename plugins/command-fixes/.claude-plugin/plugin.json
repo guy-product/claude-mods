@@ -1,0 +1,57 @@
+{
+  "name": "command-fixes",
+  "version": "0.1.0",
+  "description": "Rewrites known-bad Bash commands for zsh, macOS and Git Bash before they run, and writes out one-off variables and simple loops so allow rules match.",
+  "author": {
+    "name": "guyproductmanagement-lab"
+  },
+  "license": "MIT",
+  "keywords": [
+    "bash",
+    "zsh",
+    "shell",
+    "macos",
+    "windows",
+    "git-bash",
+    "permissions",
+    "hooks"
+  ],
+  "userConfig": {
+    "disabledRules": {
+      "type": "string",
+      "multiple": true,
+      "title": "Rules to turn off",
+      "description": "Rule names never to apply, for example zsh-equals-word or gitbash-clip-utf8, or a note tag such as setup-prefix. The README lists every rule.",
+      "required": false,
+      "default": []
+    },
+    "rewriteInPlace": {
+      "type": "boolean",
+      "title": "Rewrite commands in place",
+      "description": "On: outside auto mode a fixed command runs right away. Off: the call is stopped and the fixed command is handed back for Claude to send, in every mode.",
+      "required": false,
+      "default": true
+    },
+    "warnTwoRepoCommit": {
+      "type": "boolean",
+      "title": "Note two commits across a cd",
+      "description": "Add a note when one command runs git commit or push twice with a cd between them and no git -C.",
+      "required": false,
+      "default": true
+    },
+    "scratchRmNote": {
+      "type": "boolean",
+      "title": "Note scratchpad and temp-file deletes",
+      "description": "Add a note when an rm deletes only scratchpad or temp files, asking Claude to write each run into a new folder instead. Useful when rm is on your ask list.",
+      "required": false,
+      "default": false
+    },
+    "macOpenApp": {
+      "type": "string",
+      "title": "macOS app for a bare open of a page",
+      "description": "The macOS app a bare `open <url or .html>` goes to, for example Google Chrome. Empty: open runs as written.",
+      "required": false,
+      "default": ""
+    }
+  }
+}

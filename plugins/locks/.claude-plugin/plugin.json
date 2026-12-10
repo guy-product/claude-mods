@@ -1,0 +1,47 @@
+{
+  "name": "locks",
+  "version": "0.1.0",
+  "description": "A lock table in locks.json that asks or denies matching tool calls, hard blocks on destructive git commands, and an optional log of the permission prompts you see.",
+  "author": {
+    "name": "guyproductmanagement-lab"
+  },
+  "license": "MIT",
+  "keywords": ["permissions", "guard", "git", "safety", "hooks", "pretooluse"],
+  "userConfig": {
+    "hard_blocks": {
+      "type": "boolean",
+      "title": "Hard blocks",
+      "description": "Deny destructive git commands (force push, reset --hard, clean -f, stash drop and the rest) in every repo. Off: no hard block runs.",
+      "required": false,
+      "default": true
+    },
+    "hard_blocks_off": {
+      "type": "string",
+      "title": "Hard blocks switched off",
+      "description": "Comma-separated hard block ids to switch off, for example force-push, reset-hard. \"all\" switches every one off.",
+      "required": false,
+      "default": ""
+    },
+    "project_locks": {
+      "type": "boolean",
+      "title": "Project lock files",
+      "description": "Also read .claude/locks.json in the project folder. Project rows can only add locks.",
+      "required": false,
+      "default": true
+    },
+    "permission_log": {
+      "type": "boolean",
+      "title": "Permission log",
+      "description": "Log each permission prompt that reaches you, as the rule it would need, one JSON line each.",
+      "required": false,
+      "default": false
+    },
+    "permission_log_path": {
+      "type": "string",
+      "title": "Permission log file",
+      "description": "Where the permission log goes. Empty: ~/.claude/locks/permission-log.jsonl.",
+      "required": false,
+      "default": ""
+    }
+  }
+}
