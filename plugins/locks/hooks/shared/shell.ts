@@ -6,7 +6,9 @@
 // each $( ), ` `, <( ) and >( ), quoted or not; the word keeps them as written,
 // and single-quoted or escaped ones are only text), and the subshell
 // it runs in (`group`: a path of ( ) groups, '' at top level, '?' after a `)` with no `(`, as in a case pattern). Here-doc bodies
-// and # comments are skipped, so their text is never read as commands or quotes. `before` and
+// and # comments are skipped, so their text is never read as commands or quotes, but bash runs the
+// substitutions in the body of a here-doc whose delimiter has no quote or backslash: those join the
+// `subs` of the command it feeds. `before` and
 // `after` are the operators between a command and its neighbours (`;`, `\n`,
 // `&&`, `||`, `|`, `&`, `(`, `)`, `{`, `}`), so a reader can
 // tell whether a command's success gates the next.
@@ -29,9 +31,13 @@ export type Simple = {
   end: number
 }
 
-// The here-doc delimiter at `i` (just past `<<`), quotes and backslashes off,
-// and the index after it.
-function heredocAt(cmd: string, i: number): { delim: string; end: number } | undefined {
+// A here-doc whose body is still to come. live: its delimiter has no quote or backslash, so the
+// substitutions in the body run, for `owner`, the command it feeds.
+type Doc = { delim: string; live: boolean; owner?: Simple }
+
+// The here-doc delimiter at `i` (just past `<<`), quotes and backslashes off, whether its body is
+// live, and the index after it.
+function heredocAt(cmd: string, i: number): { delim: string; live: boolean; end: number } | undefined {
   if (cmd[i] === '-') i++
   while (cmd[i] === ' ' || cmd[i] === '\t') i++
   const start = i
@@ -48,25 +54,32 @@ function heredocAt(cmd: string, i: number): { delim: string; end: number } | und
       delim += cmd[i++] ?? ''
     }
   }
-  return i > start ? { delim, end: i } : undefined
+  return i > start ? { delim, live: !/['"\\]/.test(cmd.slice(start, i)), end: i } : undefined
 }
 
 // The index after the pending here-doc bodies that start at `i`. Inside $( )
-// the delimiter may share its line with the closing paren, as in bash.
-function skipBodies(cmd: string, i: number, heredocs: string[], inSub: boolean): number {
-  while (heredocs.length) {
-    const delim = (heredocs.shift() ?? '').trim()
+// the delimiter may share its line with the closing paren, as in bash. `onBody` gets each live body.
+function skipBodies(cmd: string, i: number, heredocs: Doc[], inSub: boolean, onBody?: (doc: Doc, body: string) => void): number {
+  for (let doc = heredocs.shift(); doc; doc = heredocs.shift()) {
+    const delim = doc.delim.trim()
+    const from = i
+    let to = cmd.length
+    let joined = false // a live body's line that ends in a backslash takes the next one, delimiter or not
     while (i < cmd.length) {
       const nl = cmd.indexOf('\n', i)
       const line = cmd.slice(i, nl < 0 ? cmd.length : nl)
       const bare = line.replace(/^\t+/, '')
-      if (inSub && delim && bare.startsWith(delim) && /^\s*\)/.test(bare.slice(delim.length))) {
+      if (!joined && inSub && delim && bare.startsWith(delim) && /^\s*\)/.test(bare.slice(delim.length))) {
+        to = i
         i += line.length - bare.length + delim.length
         break
       }
+      if (!joined && bare.trim() === delim) to = i
+      joined = doc.live && /(?:^|[^\\])(?:\\\\)*\\$/.test(line)
       i = nl < 0 ? cmd.length : nl + 1
-      if (bare.trim() === delim) break
+      if (to < cmd.length) break
     }
+    if (doc.live) onBody?.(doc, cmd.slice(from, to))
   }
   return i
 }
@@ -94,7 +107,7 @@ const CASE_WORD = /[^\s;&|()<>'"`\\#$]+/y
 const BEFORE_COMMAND = /^(do|then|else|elif|if|while|until|!|\{|time|in)$/
 function closeParen(cmd: string, i: number, readCase = true): number {
   const start = i
-  const heredocs: string[] = []
+  const heredocs: Doc[] = []
   const cases: number[] = [] // the paren depth of each open case
   let atCommand = true
   const parens: boolean[] = [] // true: a $( ), <( ) or >( ), which is part of a word
@@ -130,7 +143,7 @@ function closeParen(cmd: string, i: number, readCase = true): number {
     else if (cmd.startsWith('<<<', i)) i += 3
     else if (cmd.startsWith('<<', i) && i >= arith) {
       const h = heredocAt(cmd, i + 2)
-      if (h) heredocs.push(h.delim)
+      if (h) heredocs.push(h)
       i = h ? h.end : i + 2
     } else if (c === '(') {
       if (cmd[i + 1] === '(' && i >= arith) arith = arithEnd(cmd, i)
@@ -175,12 +188,16 @@ export function bare(w: string): string {
   return out
 }
 
+// The substitutions that run in a live here-doc body: it reads like double-quoted text, but a " in
+// it is a plain character, and a backslash newline is gone before anything else is read.
+const bodySubs = (body: string): string[] => readDouble(body.replace(/\\([\s\S])/g, (m, c: string) => (c === '\n' ? '' : m)), 0, true).subs
+
 // The double-quoted text starting at `i`: its value, the command
-// substitutions in it, and the index after the closing quote.
-function readDouble(cmd: string, i: number): { text: string; subs: string[]; end: number } {
+// substitutions in it, and the index after the closing quote. `body`: a here-doc body, read to its end.
+function readDouble(cmd: string, i: number, body = false): { text: string; subs: string[]; end: number } {
   let text = ''
   const subs: string[] = []
-  while (i < cmd.length && cmd[i] !== '"') {
+  while (i < cmd.length && (body || cmd[i] !== '"')) {
     // In double quotes a backslash escapes only $ ` " \ and a newline, as
     // in bash; before anything else it stays ("C:\Temp" keeps its slashes).
     if (cmd[i] === '\\' && i + 1 < cmd.length && '$`"\\\n'.includes(cmd[i + 1] ?? '')) {
@@ -193,7 +210,7 @@ function readDouble(cmd: string, i: number): { text: string; subs: string[]; end
       i = s.end
     } else if (cmd[i] === '`') {
       const j = closeTick(cmd, i + 1)
-      subs.push(cmd.slice(i + 1, j).replace(/\\([$`"\\])/g, '$1'))
+      subs.push(cmd.slice(i + 1, j).replace(body ? /\\([$`\\])/g : /\\([$`"\\])/g, '$1'))
       text += cmd.slice(i, j + 1)
       i = j + 1
     } else text += cmd[i++]
@@ -221,7 +238,7 @@ export function parse(cmd: string): Simple[] {
     if (groups.length) groups.pop()
     else odd = true
   }
-  const heredocs: string[] = []
+  const heredocs: Doc[] = []
   let ops: string[] = []
   const op = (t: string) => ops.push(t)
   let i = 0
@@ -264,6 +281,7 @@ export function parse(cmd: string): Simple[] {
       const prev = out.at(-1)
       if (prev) prev.after = ops
       out.push({ words, assigns, redirects, inputs, subs, group: odd ? '?' : groups.join('.'), before: ops, after: [], starts, from, end: Math.max(from, end) })
+      for (const d of heredocs) d.owner ??= out.at(-1)
       ops = []
     }
     words = []
@@ -318,8 +336,12 @@ export function parse(cmd: string): Simple[] {
       endSimple()
       op('\n')
       i++
-      // Skip each pending here-doc body, up to its delimiter line.
-      i = skipBodies(cmd, i, heredocs, false)
+      // Skip each pending here-doc body, up to its delimiter line, but for the substitutions that run.
+      i = skipBodies(cmd, i, heredocs, false, (doc, body) => {
+        const owner = doc.owner ?? out.at(-1)
+        if (owner) owner.subs.push(...bodySubs(body))
+        else subs.push(...bodySubs(body))
+      })
       continue
     }
     if (c === ' ' || c === '\t') {
@@ -418,7 +440,7 @@ export function parse(cmd: string): Simple[] {
       }
       if (cmd[i + 1] === '<' && cmd[i + 2] !== '<') {
         const h = heredocAt(cmd, i + 2)
-        if (h) heredocs.push(h.delim)
+        if (h) heredocs.push(h)
         i = h ? h.end : i + 2
         continue
       }
