@@ -39,6 +39,8 @@ const blocked: [string, string][] = [
   ['echo "$(git stash clear)"', 'stash-drop'],
   ['/usr/bin/git reset --hard', 'reset-hard'],
   ['cmd /c git reset --hard', 'reset-hard'],
+  ['flock f git push --force', 'force-push'],
+  ['find . -exec git reset --hard \\;', 'reset-hard'],
 ]
 for (const [command, id] of blocked)
   test(`hard block ${id}: ${command}`, async ($, on) => {
@@ -51,6 +53,8 @@ const passing = [
   'git commit -m "fix: push --force no longer needed"',
   "git commit -m 'git reset --hard is gone'",
   'echo "git push -f origin main"',
+  'grep "git push --force" notes.md',
+  'find . -exec grep "git push --force" {} \\;',
   'git log --grep "push --force"',
   'git reset HEAD~1',
   'git reset --soft HEAD~1',

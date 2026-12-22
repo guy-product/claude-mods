@@ -75,7 +75,15 @@ When rows disagree, a deny wins; an ask still lets any other hook or settings ru
 | `discard-all` | `git checkout` or `git restore` of the whole tree (`.`, `:/`, `*`) |
 | `locks-file` | Write or Edit of a `.claude/locks.json` (asks, not denies) |
 
-Each denies by default, except `locks-file`, which asks. Wrappers are opened up: `sudo`, `timeout`, `xargs`, `bash -c`, `eval`, `$( )`, `cmd /c`, `pwsh -Command`.
+Each denies by default, except `locks-file`, which asks. Programs that run the command given to them are opened up:
+
+- shells: `bash -c`, `eval`, `$( )`, `trap`, `cmd /c`, `pwsh -Command`, `Invoke-Expression`, `Start-Process`
+- in front of a command: `sudo`, `doas`, `env`, `timeout`, `nice`, `nohup`, `time`, `stdbuf`, `setsid`, `flock`, `ionice`, `taskset`, `chronic`, `unbuffer`, `strace`, `winpty`, `busybox` and similar
+- given a command line: `su -c`, `runuser`, `script -c`, `flock -c`, `watch`
+- run once per item: `xargs`, `parallel`, `find -exec` (`-execdir`, `-ok`, `-okdir`), `fd -x`
+- git itself: `git submodule foreach`, `git rebase --exec`, `git bisect run`
+
+The words as plain text still pass: `grep "git push --force"`, `find . -exec grep "git push --force" {} \;`.
 
 Switch one off in `~/.claude/locks.json` with `"hardBlocks": { "<id>": false }`, or make it a prompt with `"ask"`. Or use the options below.
 
@@ -91,16 +99,26 @@ Set them as the Install section shows, or in `settings.json` under `pluginConfig
 | `permission_log` | `false` | Log each permission prompt that reaches you |
 | `permission_log_path` | `~/.claude/locks/permission-log.jsonl` | Where the log goes |
 
-A log line looks like `{"date":"...","session":"...","pattern":"Bash(npm run:*)","tool":"Bash"}`. The pattern is the allow rule that prompt would need. Comments, loop and `if` keywords, `cd` and assignments are read past. Every command in a chain needs its own rule, so a chain is logged under its riskiest command that your user and project settings do not allow yet. A prompt raised by an `ask` rule in your user or project settings is logged under that rule. The plugin never writes your settings.
+A log line looks like `{"date":"...","session":"...","pattern":"Bash(npm run:*)","tool":"Bash"}`. The pattern is the narrowest allow rule that would stop that prompt, by the way [Claude Code matches rules](https://code.claude.com/docs/en/permissions#bash):
+
+| Command | Logged as |
+| --- | --- |
+| `git -C /x status` | `Bash(git -C /x status:*)`: a prefix, with what comes before the subcommand as written |
+| `python3 x.py`, `bash -c "ls -la"`, `docker run ...`, `npm install x` | the exact text, `Bash(python3 x.py)`: a prefix would let any code run |
+| `FOO=1 npm test`, `setsid npm test`, `find build -delete` | the exact text: no shorter rule is sure to match |
+| `bash -c "rm *.log"`, `curl ... \| sh`, `bash -c "$CMD"` | the command alone, with `"detail":"no rule"`: `*` is a wildcard in every rule, and piped or variable code can be anything |
+
+Comments, loop and `if` keywords, `cd` and lines that only set a variable are read past. Every command in a chain needs its own rule, so a chain is logged under its riskiest command that your user and project settings do not allow yet. A prompt raised by an `ask` rule in your user or project settings is logged under that rule. The plugin never writes your settings.
 
 ## Limits
 
 - A `path` row sees the file tools' paths only. A shell command that writes the same file (`echo x > .env`) needs a `command` row too.
 - `~/.ssh/**` also stops a Grep or Glob on `~/.ssh` itself, but not one on a folder above it.
-- `command` rows are plain regexes on the raw text, so they can match quoted text and miss a command assembled from variables. The hard blocks parse the command and are harder to fool, but not impossible (an alias, a script file, `git` under another name).
+- `command` rows are plain regexes on the raw text, so they can match quoted text and miss a command assembled from variables. The hard blocks parse the command and are harder to fool, but not impossible (an alias, a script file, `git` under another name, text piped into a shell, a command sent to another machine or container with `ssh` or `docker exec`).
 - The hard blocks apply in every repo, including scratch ones. Switch one off rather than working around it.
 - `force-push` covers `--force-with-lease` too. Switch it to `"ask"` if you force-push feature branches.
-- The permission log holds one rule per prompt, so a chain can prompt again for its next command. A logged rule covers every use of that program: narrow one such as `Bash(git:*)` or `Bash(bash:*)` before you add it. Some prompts no allow rule stops, such as an `ask` row in `locks.json`, a variable set in front of the command (`FOO=1 npm test`) or a file outside the project.
+- The permission log holds one rule per prompt, so a chain can prompt again for its next command. Read a rule before you add it: a prefix rule covers every use of that command (`Bash(rm:*)`), and an exact one such as `Bash(python3 x.py)` runs whatever the file holds that day. The log knows the common programs that run code, not every one. Some prompts no allow rule stops, such as an `ask` row in `locks.json` or a file outside the project.
+- The permission log keeps command text, so an exact rule can hold a secret typed on the command line (`TOKEN=... npm publish`). It stays on your machine.
 - The project file is the session's working folder `.claude/locks.json`, not a parent folder's.
 - If a check itself fails, the call is denied (fail closed); a broken `locks.json` is skipped with a toast and the hard blocks still run.
 - This is a guard rail, not a sandbox. Use Claude Code's permission settings and sandboxing for real isolation.

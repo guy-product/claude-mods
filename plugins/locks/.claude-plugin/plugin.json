@@ -1,6 +1,6 @@
 {
   "name": "locks",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "A lock table in locks.json that asks or denies matching tool calls, hard blocks on destructive git commands, and an optional log of the permission prompts you see.",
   "author": {
     "name": "guyproductmanagement-lab"

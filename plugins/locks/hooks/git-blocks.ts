@@ -1,4 +1,4 @@
-import { bare, parse, unwrap } from './shared/shell'
+import { bare, headOf, lead, openRunner, parse } from './shared/shell'
 import { toBash } from './shared/powershell'
 
 // The hard blocks: git commands that rewrite or drop history or uncommitted
@@ -6,7 +6,8 @@ import { toBash } from './shared/powershell'
 // ask) in ~/.claude/locks.json `hardBlocks` or the plugin's `hard_blocks_off`
 // option. The command is parsed, not grepped: a commit message or an echo that
 // only mentions `git push --force` passes; `bash -c`, `eval`, `$( )`,
-// `cmd /c`, `pwsh -Command`, `sudo` and `xargs` wrappers are opened up.
+// `cmd /c`, `pwsh -Command`, `find -exec`, git's own runners (`submodule foreach`)
+// and every program in shell.ts ROWS (`sudo`, `flock`, `watch`) are opened up.
 
 export type BlockId =
   | 'force-push' | 'push-delete' | 'reset-hard' | 'branch-force-delete' | 'clean-force' | 'history-rewrite'
@@ -99,8 +100,79 @@ export function gitBlock(args: string[]): Hit | undefined {
   }
 }
 
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
-const headOf = (w: string | undefined) => (w ?? '').replace(/\\/g, '/').replace(/^.*\//, '').toLowerCase().replace(/\.(exe|cmd|bat)$/, '')
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'fish'])
+
+/** The command line a shell, eval or a PowerShell runner is given, or undefined for any other program. */
+function shellText(w: string[]): string | undefined {
+  const head = headOf(w[0])
+  if (SHELLS.has(head)) {
+    const ci = w.slice(1).findIndex(a => /^-[a-z]*c$/.test(a))
+    return ci >= 0 ? w[ci + 2] ?? '' : undefined
+  }
+  if (head === 'eval') return w.slice(1).join(' ')
+  if (head === 'trap') return w[1] === '--' ? w[2] : w[1]
+  if (head === 'iex' || head === 'invoke-expression') return psText(w.slice(1).filter(a => !/^-c(ommand)?$/i.test(a)).join(' '))
+  if (head === 'start-process' || head === 'saps')
+    return w.slice(1).filter(a => !/^-(FilePath|ArgumentList|Args|NoNewWindow|Wait|PassThru)$/i.test(a)).join(' ').replace(/,/g, ' ')
+  if (head === 'cmd') {
+    const i = w.findIndex((a, k) => k > 0 && /^\/{1,2}[ck]$/i.test(a))
+    return i > 0 ? w.slice(i + 1).join(' ') : undefined
+  }
+  if (head === 'pwsh' || head === 'powershell') {
+    const i = w.findIndex((a, k) => k > 0 && /^-(c|command)$/i.test(a))
+    return i > 0 ? psText(w.slice(i + 1).join(' ')) : undefined
+  }
+  return undefined
+}
+
+function psText(text: string): string {
+  try {
+    return toBash(text)
+  } catch {
+    return text
+  }
+}
+
+/** The command lines git itself runs: `submodule foreach`, `rebase --exec`, `bisect run`. */
+function gitRuns(args: string[]): string[] {
+  const { sub, rest } = gitSub(args)
+  if (sub === 'submodule') {
+    const i = rest.indexOf('foreach')
+    return i < 0 ? [] : [rest.slice(i + 1).filter((a, k, l) => !(a.startsWith('-') && l.slice(0, k).every(b => b.startsWith('-')))).join(' ')]
+  }
+  if (sub === 'bisect') return rest[0] === 'run' ? [rest.slice(1).join(' ')] : []
+  if (sub !== 'rebase') return []
+  return rest.flatMap((a, i) => {
+    if (a === '-x' || a === '--exec') return [rest[i + 1] ?? '']
+    const own = /^(?:-x|--exec=)([\s\S]+)$/.exec(a)?.[1]
+    return own ? [own] : []
+  })
+}
+
+// One command's words: what its runners, shells and git run in turn, then the command itself.
+function eachIn<T>(words: string[], fn: (w: string[]) => T | undefined, depth: number): T | undefined {
+  let w = lead(words)
+  for (;;) {
+    const o = openRunner(w)
+    if (!o) break
+    for (const c of o.commands) {
+      const r = eachIn(c, fn, depth + 1)
+      if (r !== undefined) return r
+    }
+    for (const t of o.texts) {
+      const r = eachCommand(t, fn, depth + 1)
+      if (r !== undefined) return r
+    }
+    w = lead(o.rest)
+  }
+  const inner = shellText(w)
+  if (inner !== undefined) return eachCommand(inner, fn, depth + 1)
+  for (const t of headOf(w[0]) === 'git' ? gitRuns(w.slice(1)) : []) {
+    const r = eachCommand(t, fn, depth + 1)
+    if (r !== undefined) return r
+  }
+  return fn(w)
+}
 
 /** Every simple command a Bash line runs, wrappers off; the first non-undefined answer of `fn` ends the walk. */
 export function eachCommand<T>(command: string, fn: (w: string[]) => T | undefined, depth = 0): T | undefined {
@@ -110,31 +182,7 @@ export function eachCommand<T>(command: string, fn: (w: string[]) => T | undefin
       const r = eachCommand(inner, fn, depth + 1)
       if (r !== undefined) return r
     }
-    const w = unwrap(s.words)
-    const head = headOf(w[0])
-    let inner: string | undefined
-    if (SHELLS.has(head)) {
-      const ci = w.slice(1).findIndex(a => /^-[a-z]*c$/.test(a))
-      if (ci >= 0) inner = w[ci + 2] ?? ''
-    } else if (head === 'eval') inner = w.slice(1).join(' ')
-    else if (head === 'cmd') {
-      const i = w.findIndex((a, k) => k > 0 && /^\/{1,2}[ck]$/i.test(a))
-      if (i > 0) inner = w.slice(i + 1).join(' ')
-    } else if (head === 'pwsh' || head === 'powershell') {
-      const i = w.findIndex((a, k) => k > 0 && /^-(c|command)$/i.test(a))
-      if (i > 0) {
-        inner = w.slice(i + 1).join(' ')
-        try {
-          inner = toBash(inner)
-        } catch {}
-      }
-    }
-    if (inner !== undefined) {
-      const r = eachCommand(inner, fn, depth + 1)
-      if (r !== undefined) return r
-      continue
-    }
-    const r = fn(w)
+    const r = eachIn(s.words, fn, depth)
     if (r !== undefined) return r
   }
   return undefined

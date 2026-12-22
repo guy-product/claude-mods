@@ -10,6 +10,9 @@
 // `after` are the operators between a command and its neighbours (`;`, `\n`,
 // `&&`, `||`, `|`, `&`, `(`, `)`, `{`, `}`), so a reader can
 // tell whether a command's success gates the next.
+// `starts` is where each word begins in the text, `from` the first of them with
+// assignments counted, and `end` where the last word ends, so a reader can quote the
+// command as it was written.
 // It never throws on odd input; what it cannot read it leaves as words.
 
 export type Simple = {
@@ -21,6 +24,9 @@ export type Simple = {
   group: string
   before: string[]
   after: string[]
+  starts: number[]
+  from: number
+  end: number
 }
 
 // The here-doc delimiter at `i` (just past `<<`), quotes and backslashes off,
@@ -219,6 +225,9 @@ export function parse(cmd: string): Simple[] {
   let ops: string[] = []
   const op = (t: string) => ops.push(t)
   let i = 0
+  let starts: number[] = []
+  let wordAt = 0
+  let end = 0
 
   const endWord = () => {
     if (!hasWord) return
@@ -230,7 +239,11 @@ export function parse(cmd: string): Simple[] {
       wantInput = false
     } else if (skipNextWord) {
       skipNextWord = false
-    } else words.push(word)
+    } else {
+      words.push(word)
+      starts.push(wordAt)
+      end = i
+    }
     word = ''
     hasWord = false
   }
@@ -241,17 +254,20 @@ export function parse(cmd: string): Simple[] {
     skipNextWord = false
     if (words.length || redirects.length || inputs.length || subs.length) {
       const assigns: Record<string, string> = {}
+      const from = starts[0] ?? i
       while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0] ?? '')) {
         const w = words.shift() ?? ''
+        starts.shift()
         const eq = w.indexOf('=')
         assigns[w.slice(0, eq)] = w.slice(eq + 1)
       }
       const prev = out.at(-1)
       if (prev) prev.after = ops
-      out.push({ words, assigns, redirects, inputs, subs, group: odd ? '?' : groups.join('.'), before: ops, after: [] })
+      out.push({ words, assigns, redirects, inputs, subs, group: odd ? '?' : groups.join('.'), before: ops, after: [], starts, from, end: Math.max(from, end) })
       ops = []
     }
     words = []
+    starts = []
     redirects = []
     inputs = []
     subs = []
@@ -259,6 +275,7 @@ export function parse(cmd: string): Simple[] {
 
   while (i < cmd.length) {
     const c = cmd[i] ?? ''
+    if (!hasWord) wordAt = i
     if (c === '\\' && i + 1 < cmd.length) {
       if (cmd[i + 1] !== '\n') {
         word += cmd[i + 1]
@@ -431,59 +448,163 @@ export function parse(cmd: string): Simple[] {
   return out
 }
 
-// Wrappers that run the command after them.
-const PREFIX = new Set(['sudo', 'env', 'command', 'nohup', 'time', 'exec', 'nice', 'caffeinate', 'builtin', 'timeout'])
+/** A program's name with its folder and .exe taken off: `/usr/bin/git` is `git`. */
+export const headOf = (w: string | undefined): string => (w ?? '').replace(/\\/g, '/').replace(/^.*\//, '').toLowerCase().replace(/\.(exe|cmd|bat)$/, '')
+
 // Shell keywords that put a command after them: `do rm x`, `then git push`.
 const KEYWORD = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!'])
-// The wrapper options whose value is the next word: short letters, long names.
-const TAKES: Record<string, [string, RegExp]> = {
-  sudo: ['ughpCTrtDRU', /^--(user|group|host|prompt|close-from|command-timeout|role|type|chdir|chroot|other-user)$/],
-  env: ['uCPa', /^--(unset|chdir|argv0)$/],
-  nice: ['n', /^--adjustment$/],
-  exec: ['a', /^$/],
-  time: ['fo', /^--(format|output)$/],
-  caffeinate: ['tw', /^$/],
-  timeout: ['ks', /^--(kill-after|signal)$/],
-  xargs: ['InLPsdEJRSa', /^--(arg-file|delimiter|max-args|max-chars|max-procs)$/],
+
+// One row per program that runs the command given to it. A new one is a new row here.
+//   takes    options whose value is the next word: short letters, then long names
+//   skip     words of its own before the command: `timeout 60 cmd`, `flock file cmd`
+//   string   options whose value is a command line a shell reads: `su -c "cmd"`
+//   text     the command's words are joined and read by a shell: `watch "git status"`
+//   actions  options that start a command, which ends at `;` or `+`: `find -exec cmd \;`
+//   lists    `:::` ends the command and starts its arguments (parallel)
+type Runner = {
+  takes?: [string, RegExp?]
+  skip?: number | ((w: string[]) => number)
+  string?: [string, RegExp]
+  text?: true
+  actions?: RegExp
+  lists?: true
+}
+const COMMAND: [string, RegExp] = ['c', /^--(command|session-command)$/]
+const PLAIN: Runner = {}
+const ROWS: Record<string, Runner> = {
+  sudo: { takes: ['ughpCTrtDRU', /^--(user|group|host|prompt|close-from|command-timeout|role|type|chdir|chroot|other-user)$/] },
+  doas: { takes: ['uC'] },
+  pkexec: { takes: ['', /^--user$/] },
+  env: { takes: ['uCPa', /^--(unset|chdir|argv0)$/], string: ['S', /^--split-string$/] },
+  nice: { takes: ['n', /^--adjustment$/] },
+  exec: { takes: ['a'] },
+  time: { takes: ['fo', /^--(format|output)$/] },
+  caffeinate: { takes: ['tw'] },
+  timeout: { takes: ['ks', /^--(kill-after|signal)$/], skip: 1 },
+  xargs: { takes: ['InLPsdEJRSa', /^--(arg-file|delimiter|max-args|max-chars|max-procs)$/] },
+  command: PLAIN, nohup: PLAIN, builtin: PLAIN, noglob: PLAIN, nocorrect: PLAIN, coproc: PLAIN,
+  setsid: PLAIN, chronic: PLAIN, unbuffer: PLAIN, fakeroot: PLAIN, winpty: PLAIN, busybox: PLAIN, toybox: PLAIN,
+  stdbuf: { takes: ['ioe', /^--(input|output|error)$/] },
+  ionice: { takes: ['cnpPu', /^--(class|classdata|pid|pgid|uid)$/] },
+  chrt: { takes: ['TPD', /^--sched-(runtime|period|deadline)$/], skip: 1 },
+  taskset: { skip: 1 },
+  chroot: { takes: ['', /^--(userspec|groups)$/], skip: 1 },
+  strace: { takes: ['abeEIoOpPsSuUX', /^--(output|attach|user|env|trace|string-limit)$/] },
+  ltrace: { takes: ['aAeFlnopsuxX', /^--(output|library)$/] },
+  flock: { takes: ['wE', /^--(wait|timeout|conflict-exit-code)$/], skip: 1, string: COMMAND },
+  script: { takes: ['tTIOBEmo', /^--(log-in|log-out|log-io|log-timing|logging-format|output-limit|echo)$/], skip: 1, string: COMMAND },
+  su: { takes: ['gGswT', /^--(group|supp-group|shell|whitelist-environment)$/], skip: () => Infinity, string: COMMAND },
+  runuser: {
+    takes: ['ugGswT', /^--(user|group|supp-group|shell|whitelist-environment)$/],
+    skip: w => (w.some(a => /^(-u|--user\b)/.test(a)) ? 0 : Infinity),
+    string: COMMAND,
+  },
+  watch: { takes: ['nqs', /^--(interval|equexit|shotsdir)$/], text: true },
+  entr: { text: true },
+  parallel: {
+    takes: ['jPaIdnNLlSsEC', /^--(jobs|max-procs|arg-file|arg-sep|colsep|delay|timeout|joblog|results|retries|tmpdir|tempdir|workdir|wd|sshlogin|sshloginfile|slf|max-args|max-replace-args|max-lines|max-chars|halt|load|memfree|nice|tagstring|env|basefile|bf|return|profile|delimiter|block|recstart|recend|shebang-wrap|progress-file)$/],
+    text: true, lists: true,
+  },
+  sem: { takes: ['j', /^--(jobs|id|semaphorename|semaphoretimeout|st|timeout)$/], text: true },
+  find: { actions: /^-(exec|execdir|ok|okdir)$/ },
+  fd: { actions: /^(-x|-X|--exec|--exec-batch)$/ },
+}
+const RUNNERS = new Map(Object.entries(ROWS))
+const ALIASES: Record<string, string> = { gtimeout: 'timeout', gnice: 'nice', genv: 'env', gtime: 'time', gstdbuf: 'stdbuf', gxargs: 'xargs', gfind: 'find', fdfind: 'fd', bfs: 'find' }
+const runnerOf = (word: string): Runner | undefined => {
+  const h = headOf(word)
+  return RUNNERS.get(ALIASES[h] || h)
+}
+/** True for a program that runs the command after it (`sudo`, `flock`), not for `find`. */
+export const isRunner = (word: string): boolean => runnerOf(word) !== undefined && !runnerOf(word)?.actions
+
+// The option's value and how many words it uses, when `flag` is one of these options.
+function valueOf(flag: string, next: string | undefined, [letters, long]: [string, RegExp?]): { value: string; words: number } | undefined {
+  if (flag.startsWith('--')) {
+    const eq = flag.indexOf('=')
+    if (!long?.test(eq < 0 ? flag : flag.slice(0, eq))) return undefined
+    return eq < 0 ? { value: next ?? '', words: 2 } : { value: flag.slice(eq + 1), words: 1 }
+  }
+  const at = [...flag].findIndex((l, i) => i > 0 && letters.includes(l))
+  if (at < 0) return undefined
+  return at === flag.length - 1 ? { value: next ?? '', words: 2 } : { value: flag.slice(at + 1), words: 1 }
 }
 
-/** How many words the wrapper option `flag` takes: 2 when its value is the next word (`-u me`, not `-ume`). */
-function flagWords(wrapper: string, flag: string): number {
-  const [letters, long] = TAKES[wrapper] ?? ['', /^$/]
-  if (!flag.startsWith('-')) return 1
-  if (flag.startsWith('--')) return long.test(flag) ? 2 : 1
-  const at = [...flag.slice(1)].findIndex(l => letters.includes(l))
-  return at >= 0 && at === flag.length - 2 ? 2 : 1
+/** What a runner runs: the words of a command (`rest`), more such commands, and lines a shell reads. */
+export type Opened = { rest: string[]; commands: string[][]; texts: string[] }
+
+/** One runner taken off the front of a command, or undefined when it does not start with one. */
+export function openRunner(w: string[]): Opened | undefined {
+  const row = runnerOf(w[0] ?? '')
+  if (!row) return undefined
+  const out: Opened = { rest: [], commands: [], texts: [] }
+  if (row.actions) {
+    for (let i = 1; i < w.length; i++) {
+      if (!row.actions.test(w[i] ?? '')) continue
+      const from = i + 1
+      while (++i < w.length && w[i] !== ';' && !(w[i] === '+' && w[i - 1] === '{}')) {}
+      out.commands.push(w.slice(from, i))
+    }
+    return out
+  }
+  let skip = typeof row.skip === 'function' ? row.skip(w) : row.skip ?? 0
+  let i = 1
+  while (i < w.length) {
+    const a = w[i] ?? ''
+    if (a.startsWith('-')) {
+      const line = row.string && valueOf(a, w[i + 1], row.string)
+      const own = row.takes && valueOf(a, w[i + 1], row.takes)
+      if (line) out.texts.push(line.value)
+      i += (line ?? own)?.words ?? 1
+    } else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) i++
+    else if (skip > 0) {
+      skip--
+      i++
+    } else break
+  }
+  let rest = w.slice(i)
+  if (row.lists) {
+    const at = rest.findIndex(a => /^:::/.test(a))
+    if (at === 0) out.texts.push(...rest.filter(a => !/^:::/.test(a))) // each argument is a command
+    else if (at > 0) {
+      // The first argument of each list may finish the command: `parallel git push ::: --force`.
+      for (const a of rest.slice(at).filter(x => !/^:::/.test(x))) {
+        const head = rest.slice(0, at).join(' ')
+        out.texts.push(/\{\}/.test(head) ? head.replace(/\{\}/g, a) : `${head} ${a}`)
+      }
+      out.texts.push(rest.slice(0, at).join(' '))
+    }
+    if (at >= 0) rest = []
+  }
+  if (row.text) {
+    if (rest.length) out.texts.push(rest.join(' '))
+  } else out.rest = rest
+  return out
 }
 
-// The words of the command actually run, wrappers taken off.
-export function unwrap(words: string[]): string[] {
+/** Shell keywords and an empty substitution taken off the front: `then $(x) git push` is `git push`. */
+export function lead(words: string[]): string[] {
   let w = words
-  for (let guard = 0; guard < 8 && w.length; guard++) {
+  while (w.length) {
     const head = w[0] ?? ''
-    if (KEYWORD.has(head)) {
-      w = w.slice(1)
-      continue
-    }
-    if (PREFIX.has(head)) {
-      w = w.slice(1)
-      while (w.length && ((w[0] ?? '').startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0] ?? ''))) w = w.slice(flagWords(head, w[0] ?? ''))
-      if (head === 'timeout') w = w.slice(1) // the duration
-      continue
-    }
     // A substitution in front may be empty or name a wrapper: `env $(cat .env) git push`.
     const plain = bare(head)
-    if (plain !== head) {
-      w = plain ? [plain, ...w.slice(1)] : w.slice(1)
-      continue
-    }
-    if (head === 'xargs') {
-      w = w.slice(1)
-      while (w.length && (w[0] ?? '').startsWith('-')) w = w.slice(flagWords(head, w[0] ?? ''))
-      continue
-    }
-    break
+    if (KEYWORD.has(head) || (plain !== head && !plain)) w = w.slice(1)
+    else if (plain !== head) w = [plain, ...w.slice(1)]
+    else break
   }
   return w
 }
 
+/**
+ * The words of the command actually run, runners taken off. It stops at one that hands its
+ * command to a shell or runs several (`watch`, `su -c`, `find -exec`): read those with openRunner.
+ */
+export function unwrap(words: string[]): string[] {
+  let w = lead(words)
+  for (;;) {
+    const o = openRunner(w)
+    if (!o || o.texts.length || o.commands.length || runnerOf(w[0] ?? '')?.actions || runnerOf(w[0] ?? '')?.text) return w
+    w = lead(o.rest)
+  }
+}
