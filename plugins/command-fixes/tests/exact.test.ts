@@ -61,6 +61,116 @@ test('a variable set in a background job stays when it is used after the &; one 
   expect(fix('S=x && b $S &>f; c $S')).toBe('b x &>f; c x')
 })
 
+test('a variable stays when the next step reads what its assignment resets: $?, PIPESTATUS or $_', () => {
+  same('false; S=x; echo "$? $S"')
+  same('a\nS=x\necho "$? $S"')
+  same('a; S=x && echo "$? $S"')
+  same('a; S=x; echo "${A:-$?} $S"')
+  same('a; S=x; T=$(echo $?); echo "$T $S"')
+  same('a; S=x; echo `echo \\$?` $S')
+  same('a; S=x; echo $(( $? + 1 )) $S')
+  same('a; S=x; b $S | echo $?')
+  same('a; S=x; b $S |\necho $?')
+  same('a; S=x; { b $S; } | { echo $?; }')
+  same('a; S=x; if [ $? = 0 ]; then b $S; fi')
+  same('a; S=x; for f in *.md; do echo $? $S; done')
+  same('a; S=x; for ((j=0;j<2;j++)); do echo $? $S; done')
+  same('a; S=x; case $S in x) echo $?;; esac')
+  same('a; S=x; cat $S <<E\n$?\nE')
+  same('a; S=x; exit; b $S')
+  same('a; S=x; { return; b $S; }')
+  same('a; S=x; T=$(exit); echo $? $S')
+  same('a | b; S=x; echo "${PIPESTATUS[@]} $S"')
+  same('S=x; echo "${#PIPESTATUS[@]} $S"')
+  same('! a && S=x && echo "${PIPESTATUS[0]} $S"')
+  same('a | b; S=x; c $S & echo ${PIPESTATUS[0]}')
+  same('a b; S=x; echo $_ $S')
+  same('a; S=x; echo $status $S', ZSH)
+  // [[ ]], a pipeline, a group and a function definition leave $_ or PIPESTATUS as they were.
+  same('a b; S=x; [[ -n $S ]] && echo $_ $S')
+  same('a b; S=x; c | d $S; echo $_')
+  same('a b; S=x; f() { c $S; }; echo $_')
+  same('a | b; S=x; f() { c $S; }; echo ${PIPESTATUS[@]}')
+  // T is the last to reset it, so only T stays.
+  expect(fix('a; S=x; T=y; echo "$? $S $T"')).toBe('a; T=y; echo "$? x $T"')
+})
+
+test('a variable is written out when a step in between sets the exit status, or it was 0 already', () => {
+  expect(fix('S=x; echo "$? $S"')).toBe('echo "$? x"')
+  expect(fix('a && S=x && echo "$? $S"')).toBe('a && echo "$? x"')
+  expect(fix('a; S=x; b $S; echo $?')).toBe('a; b x; echo $?')
+  expect(fix('a; S=x; b $S && echo $?')).toBe('a; b x && echo $?')
+  expect(fix('a; S=x; { b $S; echo $?; }')).toBe('a; { b x; echo $?; }')
+  expect(fix('a; S=x; if b $S; then echo $?; fi')).toBe('a; if b x; then echo $?; fi')
+  expect(fix('a; S=x; for f in $S/*; do b $f; echo $?; done')).toBe('a; for f in x/*; do b $f; echo $?; done')
+  expect(fix('a; S=x; case $S in x) b;; esac; echo $?')).toBe('a; case x in x) b;; esac; echo $?')
+  expect(fix('a; S=x; [[ -n $S ]]; echo $?')).toBe('a; [[ -n x ]]; echo $?')
+  expect(fix('a; S=x; b $S | c; echo $?')).toBe('a; b x | c; echo $?')
+  expect(fix("a; S=x; b $S 'echo $?'")).toBe("a; b x 'echo $?'")
+  expect(fix('a; S=x; b $S; exit')).toBe('a; b x; exit')
+  expect(fix('a; S=3; exit $S')).toBe('a; exit 3')
+  expect(fix('S=x; mkdir $S && cd $_')).toBe('mkdir x && cd $_')
+})
+
+test('$$ is the process id: a name after it is plain text', () => {
+  same('S=x; echo $$S')
+  same('S=x; echo $${S}')
+  same('S=x; echo "$$S" $$$$S')
+  expect(fix('S=x; echo $$S $S')).toBe('echo $$S x')
+  expect(fix('S=x; echo "$$S $${S} $S"')).toBe('echo "$$S $${S} x"')
+  // An odd run ends in a use.
+  expect(fix('S=x; echo $$$S $$${S} $$$$$S')).toBe('echo $$x $$x $$$$x')
+  expect(fix('for i in 1 2; do echo $i $$i; done')).toBe('echo 1 $$i; echo 2 $$i')
+  expect(fix('for i in 1 2; do echo $i; done; echo $$i')).toBe('echo 1; echo 2; echo $$i')
+  expect(fix('echo $$S; S=x; b $S')).toBe('echo $$S; b x')
+  same('echo \\$$S; S=x; b $S') // an escaped $, then a use before it is set
+  // No $'...' and no $( ) right after it.
+  expect(fix("S=x; echo $$'a\\' $S")).toBe("echo $$'a\\' x")
+  expect(fix('S=x; echo "$$(" $S')).toBe('echo "$$(" x')
+})
+
+test('a one-character parameter ends before the name that follows it', () => {
+  for (const p of ['$?', '$!', '$#', '$@', '$*']) {
+    same(`S=x; echo ${p}S`)
+    same(`S=x; echo $S ${p}S`) // the plain S after it is read as a possible use
+    expect(fix(`S=x; echo ${p}$S`)).toBe(`echo ${p}x`)
+  }
+  for (const p of ['$-', '$0', '$1']) {
+    same(`S=x; echo ${p}S`)
+    expect(fix(`S=x; echo $S ${p}S ${p}$S`)).toBe(`echo x ${p}S ${p}x`)
+  }
+})
+
+test('a value is not written out against a $NAME, which would read it as more of the name', () => {
+  same('A=$(b); S=x; echo $A$S')
+  same('A=$(b); S=x; echo "$A$S"')
+  same('A=$(b); for i in 1 2; do echo $A$i; done')
+  expect(fix('A=$(b); S=x; echo ${A}$S $A-$S')).toBe('A=$(b); echo ${A}x $A-x')
+  expect(fix('A=$(b); S=/x; echo $A$S')).toBe('A=$(b); echo $A/x')
+  expect(fix('S=x; A=y; echo $A$S$S')).toBe('echo yxx')
+})
+
+test('a loop, an if, a case, a group, a function or a test is one step of the && chain', () => {
+  for (const step of [
+    'for f in *.md; do b $S; done', 'for ((j=0;j<2;j++)); do b $S; done', 'while b $S; do c; done', 'until b $S; do c; done', 'if b; then c $S; fi',
+    'case a in a) b $S;; (c) d;; esac', '{ b $S; c; }', '(b $S; c)', '[[ -n $S && -n a ]]', '[[ -z $S || -n a ]]', '(( 1 & 1 )) && b $S', 'f() { b $S; c; }',
+    'if b; then for f in *.md; do { (c $S; d); }; done; fi', 'case a in a) if b; then c $S; fi;; esac', '{ b $S; c; } || d', 'b $S | while read -r l; do c; done',
+  ]) {
+    same(`S=x && ${step} & d $S`)
+    same(`a && S=x && ${step}; d $S`)
+  }
+  for (const step of ['for f in *.md; do b $S; done', 'while b $S; do c; done', 'if b; then c $S; fi', 'case a in a) b $S;; (c) d;; esac', '{ b $S; c; }', '[[ -n $S && -n a ]]', 'f() { b $S; c; }']) {
+    const out = step.replace('$S', 'x')
+    expect(fix(`S=x && ${step} & d`)).toBe(`${out} & d`)
+    expect(fix(`S=x && ${step}; d $S`)).toBe(`${out}; d x`)
+    expect(fix(`a && S=x && ${step}; d`)).toBe(`a && ${out}; d`)
+  }
+  expect(fix('S=x && for f in *.md; do b $S & done; c $S')).toBe('for f in *.md; do b x & done; c x')
+  expect(fix('S=x && b $S # d & e\nc $S')).toBe('b x # d & e\nc x')
+  same('S=x && function f { b $S; c; } & d $S')
+  same('S=x && coproc { b $S; c; } & d $S')
+})
+
 test('a loop whose variable is read after it, with or without a $, stays', () => {
   // Each one printed something else in bash when the loop was written out: the first gave 5, not 2.
   const loop = 'for i in 1 2 3; do echo "item $i"; done'

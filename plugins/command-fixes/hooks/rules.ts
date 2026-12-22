@@ -68,6 +68,10 @@ const skipSpan = (s: string, i: number, open: string, close: string): number => 
       j += 2
       continue
     }
+    if (c === '$' && s[j + 1] === '$') {
+      j += 2
+      continue
+    }
     if (c === '$' && s[j + 1] === "'" && open !== '`') {
       j = skipAnsi(s, j + 2)
       continue
@@ -98,6 +102,10 @@ const skipDouble = (s: string, i: number): number => {
       continue
     }
     if (c === '"') return j + 1
+    if (c === '$' && s[j + 1] === '$') {
+      j += 2
+      continue
+    }
     if (c === '$' && s[j + 1] === '(') {
       j = skipSpan(s, j + 2, '(', ')')
       continue
@@ -203,6 +211,10 @@ export const lex = (s: string): { words: Word[]; complete: boolean } => {
       }
       if (d === '$') {
         hasExpansion = true
+        if (s[i + 1] === '$') {
+          i += 2
+          continue
+        }
         if (s[i + 1] === "'") {
           isQuoted = true
           i = skipAnsi(s, i + 2)
@@ -497,6 +509,10 @@ const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
       i += 2
       continue
     }
+    if (c === '$' && s[i + 1] === '$') {
+      i += 2 // the process id: a name after it is plain text
+      continue
+    }
     if (ctx === 'dq') {
       if (c === '"') {
         stack.pop()
@@ -556,6 +572,7 @@ const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
         refs.push({ name: /^[#!]?([A-Za-z_][A-Za-z0-9_]*)/.exec(inner)?.[1], start: i, end: k + 1, dq: ctx === 'dq', plain })
         // Names used inside it (`${OUT:-$D}`) are uses too, never plain ones.
         for (const n of inner.matchAll(/\$\{?[#!=~^+]*([A-Za-z_][A-Za-z0-9_]*)/g)) refs.push({ name: n[1], start: i, end: k + 1, dq: ctx === 'dq', plain: false })
+        if (/\$\{?[#!]?\?/.test(inner)) refs.push({ name: '?', start: i, end: k + 1, dq: ctx === 'dq', plain: false })
         i = k + 1
         continue
       }
@@ -568,6 +585,11 @@ const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
         i = end
         continue
       }
+      if (s[i + 1] === '?') {
+        refs.push({ name: '?', start: i, end: i + 2, dq: ctx === 'dq', plain: true })
+        i += 2
+        continue
+      }
     }
     i += 1
   }
@@ -575,7 +597,8 @@ const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
 }
 
 /** Is `name` used anywhere in the text, as $NAME, ${NAME...} or ${#NAME}? */
-const usesName = (text: string, name: string): boolean => new RegExp(`\\$\\{?[#!=~^+]*${name}\\b`).test(text)
+const usesName = (text: string, name: string): boolean =>
+  new RegExp(`\\$\\{?[#!=~^+]*${name}\\b`).test(text.replace(/(\\[\s\S])|\$\$/g, (_, escaped?: string) => escaped ?? ' ')) // $$ is the process id
 
 const SAFE_BARE = /^[A-Za-z0-9_.\/:@%+,=-]+$/
 
@@ -607,12 +630,15 @@ const substitute = (text: string, name: string, value: string, isZsh: boolean): 
   if (!complete && usesName(text.slice(refs.length ? refs[refs.length - 1]!.end : 0), name)) return undefined
   let out = ''
   let at = 0
-  for (const r of refs) {
+  for (const [n, r] of refs.entries()) {
     if (r.name === undefined && !r.plain) return undefined // ${(P)v} and the like: could name anything
     if (r.name !== name) continue
     if (!r.plain) return undefined
     const t = inlineText(value, r.dq, isZsh)
     if (t === undefined) return undefined
+    // `$A$S` with S=x would read `$Ax`: one longer name.
+    const p = refs[n - 1]
+    if (p?.end === r.start && p.name !== name && /^\$[A-Za-z_]/.test(text.slice(p.start, p.end)) && (isZsh ? /^[A-Za-z0-9_[:]/ : /^[A-Za-z0-9_[]/).test(t)) return undefined
     out += text.slice(at, r.start) + t
     // `echo $N>f` with N=1 would read `echo 1>f`: a file descriptor.
     if (/(^|[\s;&|()<>])\d+$/.test(out.slice(-40)) && /^\d*[<>]/.test(text.slice(r.end))) return undefined
@@ -660,16 +686,86 @@ const atTopLevel = (words: Word[], command: string, k: number): boolean => {
   return k === 0 || !/[({]/.test(command.slice(words[k - 1]!.end, words[k]!.start))
 }
 
-/** Where the && chain holding word k ends, and at what: the next `;`, newline, `||` or `&`. A pipe goes on. `pastOr`: so does `||`. */
+const COMPOUND_CLOSE: Readonly<Record<string, string>> = { for: 'done', while: 'done', until: 'done', select: 'done', if: 'fi', case: 'esac', '{': '}' }
+
+/**
+ * Where the && chain holding word k ends, and at what: the next `;`, newline, `||` or `&`. A pipe goes
+ * on, and a loop, an if, a case, a group or a subshell is one step. What does not balance reads as ended
+ * in the background right after word k, so a use after it keeps the assignment.
+ * `pastOr`: go on past `||` too, to the end of the whole list.
+ */
 const chainEnd = (words: Word[], command: string, k: number, pastOr = false): { at: number; op: string } => {
+  const unknown = { at: words[k]!.end, op: '&' }
+  const open: string[] = [] // what closes each compound that is open
   for (let j = k + 1; j <= words.length; j++) {
     const at = words[j - 1]!.end
-    const gap = command.slice(at, words[j]?.start ?? command.length).replace(/\\\n/g, ' ')
-    if (!pastOr && gap.includes('||')) return { at, op: '||' }
-    const op = /[;&\n]/.exec(gap.replace(/(?:&&|\|\||\|&?)\s*|&>|[<>]&/g, ''))?.[0]
-    if (op !== undefined) return { at, op }
+    const w = words[j]
+    const gap = command.slice(at, w?.start ?? command.length).replace(/\\\n/g, ' ').replace(/#[^\n]*/g, '')
+    for (const [t] of gap.matchAll(/(?:&&|\|\||\|&?)\s*|&>|[<>]&|[;&\n()]/g)) {
+      if (t === '(') open.push(')')
+      else if (t === ')') {
+        if (open[open.length - 1] === ')') open.pop()
+        else if (open[open.length - 1] !== 'esac') return unknown // in a case it ends a pattern
+      } else if (open.length > 0) continue
+      else if (!pastOr && t.startsWith('||')) return { at, op: '||' }
+      else if (/^[;&\n]$/.test(t)) return { at, op: t }
+    }
+    if (!w) break
+    // A function body and the first step after a case pattern follow a `)`.
+    const isReserved = w.isCommand || /\)\s*$/.test(gap)
+    if (!isReserved && w.raw !== '{') continue
+    if (!isReserved || /^(?:function|coproc|foreach|repeat)$/.test(w.raw)) return unknown
+    if (Object.hasOwn(COMPOUND_CLOSE, w.raw)) open.push(COMPOUND_CLOSE[w.raw]!)
+    else if (/^(?:done|fi|esac|\})$/.test(w.raw) && open.pop() !== w.raw) return unknown
   }
-  return { at: command.length, op: '' }
+  return open.length === 0 ? { at: command.length, op: '' } : unknown
+}
+
+const STATUS_TEXT = /\$\{?[#!]?\?|\$\{?status\b/
+const RESET_TEXT = /\b(?:PIPESTATUS|pipestatus)\b|\$\{?_\b/
+/** `exit` or `return` with no number: it hands on the status before it. */
+const BARE_EXIT = /(?:^|[\s;&|({`])(?:exit|return)\s*(?:$|[;&|)}`\n#]|\d*[<>])/
+
+/**
+ * Does a step read what the assignment at word k resets, before a command sets it again? An assignment
+ * sets $? to 0, PIPESTATUS to one 0 and $_ to nothing. `isZero`: $? was 0 without it. Read up to the end
+ * of the next pipeline; a for loop goes on to the first step of its body, a case to its esac.
+ */
+const readsReset = (words: Word[], command: string, k: number, isZero: boolean, isZsh: boolean): boolean => {
+  let to = command.length
+  let inHeader = false
+  let isCompound = false
+  let isPlain = true
+  for (let j = k + 1; j < words.length; j++) {
+    const w = words[j]!
+    if (w.isCommand && w.raw === 'case') {
+      isCompound = true
+      to = words.findLast(x => x.raw === 'esac')?.end ?? to
+      break
+    }
+    if (w.isCommand && /^(?:for|select|foreach)$/.test(w.raw)) inHeader = true
+    else if (w.isCommand && w.raw === 'do') inHeader = false
+    const gap = command.slice(w.end, words[j + 1]?.start ?? command.length).replace(/\\\n/g, ' ').replace(/#[^\n]*/g, '')
+    isCompound ||= (w.isCommand && /^(?:for|select|if|while|until|\{)$/.test(w.raw)) || gap.includes('(')
+    if (w.raw === '[[' || /(?<!\|)\|(?!\|)/.test(gap)) isPlain = false
+    // A single & goes on: it leaves PIPESTATUS and $_ as they were.
+    if (!inHeader && /&&|\|\||[;\n]/.test(gap.replace(/(?<!\|)\|(?!\|)&?\s*/g, ''))) {
+      to = w.end
+      break
+    }
+  }
+  const from = words[k + 1]!.start
+  // The far side of `{ a; } | b` starts from the same status; a heredoc body sits past the last word.
+  if (isCompound && /(?:[)}]|\b(?:fi|done|esac))[^|;&\n]*\|(?!\|)/.test(command.slice(from))) to = command.length
+  if (/(?:^|[^<])<<(?!<)/.test(command.slice(from, to))) to = command.length
+  const text = command.slice(from, to)
+  if (!isZero && BARE_EXIT.test(text)) return true
+  const { refs, complete } = scanRefs(text)
+  // Only a plain command surely sets PIPESTATUS and $_ again: [[ ]], a pipeline or a function definition may not.
+  if ((isCompound || !isPlain || !complete || text.includes('`')) && RESET_TEXT.test(command.slice(from))) return true
+  if (!complete || text.includes('`')) return !isZero && STATUS_TEXT.test(text)
+  const names = ['PIPESTATUS', '_', ...(isZsh ? ['pipestatus'] : []), ...(isZero ? [] : isZsh ? ['?', 'status'] : ['?'])]
+  return refs.some(r => r.name !== undefined && names.includes(r.name))
 }
 
 export type SetupResult = { command: string; changes: Change[] }
@@ -696,6 +792,8 @@ const inlineOneAssignment = (command: string, facts: Facts): SetupResult | undef
     // `S=x && b $S & c $S`: the & runs the whole list as a background job, so S is never set for c.
     const list = chainEnd(words, command, k, true)
     if (after === '&&' && list.op === '&' && usesName(command.slice(list.at), a.name)) continue
+    // `a; S=x; echo $?`: without the assignment, $? is a's.
+    if (readsReset(words, command, k, k === 0 || before === '&&', facts.isZsh)) continue
     const rest = command.slice(w.end)
     if (namedBare(command.slice(0, w.start), a.name) || namedBare(rest, a.name)) continue
     if (usesName(command.slice(0, w.start), a.name)) continue // used before it is set
@@ -792,7 +890,7 @@ export const setupWarning = (command: string): string | undefined => {
   const head = /^\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?(\S+)/.exec(command)?.[1] ?? ''
   const tag = '[setup-prefix]'
   if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(head)) {
-    return `command-fixes: this command opens with the assignment \`${head.slice(0, 60)}\` and was not rewritten (its value is not plain, it is set only when a step before it succeeds or only in a background job, it changes later, the shell or a program may read it, or a delete, push or kill is in the command). No allow rule matches past a one-off variable, so write the value out in each command next time ${tag}`
+    return `command-fixes: this command opens with the assignment \`${head.slice(0, 60)}\` and was not rewritten (its value is not plain, it is set only when a step before it succeeds or only in a background job, the next step reads the exit status it sets, it changes later, the shell or a program may read it, or a delete, push or kill is in the command). No allow rule matches past a one-off variable, so write the value out in each command next time ${tag}`
   }
   if (head === 'export') {
     return `command-fixes: \`export\` changes the environment of every later step, so it is not inlined. No allow rule matches it; next time call the tool by its full path (for example ~/.local/.../bin/pnpm) instead of exporting PATH ${tag}`
