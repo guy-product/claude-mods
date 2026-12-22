@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import { askRuleHit, askRulesOf, patternOf } from '../hooks/permission-log'
-import { HOME, engine } from './engine'
+import { HOME, PROJECT, engine } from './engine'
 
 // The permission log: off by default; on, one line per prompt that reaches the user.
 
@@ -69,6 +69,63 @@ test('pattern normalization', () => {
   expect(patternOf('mcp__srv__tool', {})).toBe('mcp__srv__tool')
 })
 
+// [command, rule]
+const BASH: [string, string][] = [
+  ['# Build the project\nnpm run build', 'Bash(npm run:*)'],
+  ['npm test # then rm -rf dist', 'Bash(npm test:*)'],
+  ['ls -la && npm publish', 'Bash(npm publish:*)'],
+  ['for f in a b; do rm $f; done', 'Bash(rm:*)'],
+  ['for ((i=0;i<3;i++)); do foo $i; done', 'Bash(foo:*)'],
+  ['while read -r l; do curl $l; done < urls', 'Bash(curl:*)'],
+  ['if [ -f x ]; then rm x; fi', 'Bash(rm:*)'],
+  ['if [[ -f x && -f y ]]; then foo; fi', 'Bash(foo:*)'],
+  ['case $1 in a) foo;; b) ls;; esac', 'Bash(foo:*)'],
+  ['mkdir -p t && npm run build && rm -r t', 'Bash(rm:*)'],
+  ['npm install && npm publish | tail -5', 'Bash(npm publish:*)'],
+  ['timeout 60 npm test', 'Bash(npm test:*)'],
+  ['ls && sudo -u me rm x', 'Bash(sudo -u me rm:*)'],
+  ['ls | xargs rm', 'Bash(rm:*)'],
+  ['ls | xargs -n1 rm', 'Bash(xargs -n1 rm:*)'],
+  ['ls && find build -type f -delete', 'Bash(find build -type f -delete)'],
+  // Text that is not a command never names a riskier rule than the command that ran.
+  ['git commit -m "a; rm b && npm publish"', 'Bash(git commit:*)'],
+  ["echo 'x | rm y'", 'Bash(echo:*)'],
+  ['cat > a.md <<EOF\nrm x\nEOF', 'Bash(cat:*)'],
+  // Never a rule that lets everything through.
+  ['S=/tmp/x', 'Bash(S=/tmp/x)'],
+  // As before.
+  ['ls a && cat b', 'Bash(ls:*)'],
+  ['cd /repo', 'Bash(cd:*)'],
+  ['export A=1; npm test', 'Bash(npm test:*)'],
+]
+for (const [command, rule] of BASH)
+  test(`the rule names the command that needs it: ${command.replace(/\n/g, ' ')}`, () => {
+    expect(patternOf('Bash', { command })).toBe(rule)
+  })
+
+const PWSH: [string, string][] = [
+  ['# Clean\nRemove-Item x', 'PowerShell(Remove-Item:*)'],
+  ['Get-ChildItem; npm publish', 'PowerShell(npm publish:*)'],
+  ['foreach ($f in $l) { Remove-Item $f }', 'PowerShell(Remove-Item:*)'],
+  ['if (Test-Path x) { Copy-Item x y }', 'PowerShell(Copy-Item:*)'],
+  ['$r = git push origin main', 'PowerShell(git push:*)'],
+  ['C:\\tools\\x.exe -a', 'PowerShell(C:\\tools\\x.exe:*)'],
+  ['pwsh -Command "rm x"', 'PowerShell(pwsh:*)'],
+  ['Write-Output "a; Remove-Item b"', 'PowerShell(Write-Output:*)'],
+]
+for (const [command, rule] of PWSH)
+  test(`PowerShell, the same: ${command.replace(/\n/g, ' ')}`, () => {
+    expect(patternOf('PowerShell', { command })).toBe(rule)
+  })
+
+test('a command the settings already allow is not logged as the one that prompts', { options: { permission_log: true } }, async ($, on) => {
+  const eng = engine(on, { answer: 'none', files: { [SETTINGS]: JSON.stringify({ permissions: { allow: ['Bash(rm *)', 'Read(x)'] } }) } })
+  mock.clock(on)
+  await ask($, 'Bash', { command: 'rm -r dist && npm run build' })
+  await ask($, 'Bash', { command: 'npm run build && rmdir dist' })
+  expect(lines(eng.files).map(x => x.pattern)).toEqual(['Bash(npm run:*)', 'Bash(rmdir:*)'])
+})
+
 test('askRuleHit', () => {
   const rules = askRulesOf(['{"permissions":{"ask":["Bash(rm *)","Bash(curl *)","Bash(git push --force*)","Read(x)"]}}', undefined, '{bad'])
   expect(rules).toEqual(['Bash(rm *)', 'Bash(curl *)', 'Bash(git push --force*)'])
@@ -77,3 +134,12 @@ test('askRuleHit', () => {
   expect(askRuleHit('if [ -f x ]; then rm x; fi', rules)).toBe('Bash(rm *)')
   for (const c of ['mkdir -p x', 'curlie x', 'echo rm', 'git push origin x']) expect(askRuleHit(c, rules)).toBeUndefined()
 })
+
+for (const name of ['settings.json', 'settings.local.json'])
+  test(`an ask rule in the project's ${name} is logged under that rule`, { options: { permission_log: true } }, async ($, on) => {
+    const eng = engine(on, { answer: 'none', files: { [`${PROJECT}/.claude/${name}`]: JSON.stringify({ permissions: { ask: ['Bash(curl *)'] } }) } })
+    mock.clock(on)
+    await ask($, 'Bash', { command: 'mkdir -p t && curl -s https://h' })
+    await ask($, 'Bash', { command: 'mkdir -p t' })
+    expect(lines(eng.files).map(x => x.pattern)).toEqual(['Bash(curl *)', 'Bash(mkdir:*)'])
+  })
