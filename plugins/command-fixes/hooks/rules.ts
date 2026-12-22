@@ -656,14 +656,16 @@ const atTopLevel = (words: Word[], command: string, k: number): boolean => {
   return k === 0 || !/[({]/.test(command.slice(words[k - 1]!.end, words[k]!.start))
 }
 
-/** The offset where the && chain holding word k ends: at the next `;`, newline, `||` or `&`. A pipe goes on. */
-const chainEnd = (words: Word[], command: string, k: number): number => {
+/** Where the && chain holding word k ends, and at what: the next `;`, newline, `||` or `&`. A pipe goes on. `pastOr`: so does `||`. */
+const chainEnd = (words: Word[], command: string, k: number, pastOr = false): { at: number; op: string } => {
   for (let j = k + 1; j <= words.length; j++) {
-    const from = words[j - 1]!.end
-    const gap = command.slice(from, words[j]?.start ?? command.length).replace(/\\\n/g, ' ')
-    if (gap.includes('||') || /[;&\n]/.test(gap.replace(/(?:&&|\|&?)\s*|&>|[<>]&/g, ''))) return from
+    const at = words[j - 1]!.end
+    const gap = command.slice(at, words[j]?.start ?? command.length).replace(/\\\n/g, ' ')
+    if (!pastOr && gap.includes('||')) return { at, op: '||' }
+    const op = /[;&\n]/.exec(gap.replace(/(?:&&|\|\||\|&?)\s*|&>|[<>]&/g, ''))?.[0]
+    if (op !== undefined) return { at, op }
   }
-  return command.length
+  return { at: command.length, op: '' }
 }
 
 export type SetupResult = { command: string; changes: Change[] }
@@ -686,7 +688,10 @@ const inlineOneAssignment = (command: string, facts: Facts): SetupResult | undef
     const after = opBetween(command, w.end, nextWord.start)
     if (!['', ';', '\n', '&&', ';\n', '\n\n'].includes(before) || !['&&', ';', '\n', ';\n', '\n\n'].includes(after)) continue
     // `test && S=x && b $S; c $S`: when the test fails, c runs with S unset, so the value is not written in.
-    if (before === '&&' && usesName(command.slice(chainEnd(words, command, k)), a.name)) continue
+    if (before === '&&' && usesName(command.slice(chainEnd(words, command, k).at), a.name)) continue
+    // `S=x && b $S & c $S`: the & runs the whole list as a background job, so S is never set for c.
+    const list = chainEnd(words, command, k, true)
+    if (after === '&&' && list.op === '&' && usesName(command.slice(list.at), a.name)) continue
     const rest = command.slice(w.end)
     if (namedBare(command.slice(0, w.start), a.name) || namedBare(rest, a.name)) continue
     if (usesName(command.slice(0, w.start), a.name)) continue // used before it is set
@@ -781,7 +786,7 @@ export const setupWarning = (command: string): string | undefined => {
   const head = /^\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?(\S+)/.exec(command)?.[1] ?? ''
   const tag = '[setup-prefix]'
   if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(head)) {
-    return `command-fixes: this command opens with the assignment \`${head.slice(0, 60)}\` and was not rewritten (its value is not plain, it is set only when a step before it succeeds, it changes later, the shell or a program may read it, or a delete, push or kill is in the command). No allow rule matches past a one-off variable, so write the value out in each command next time ${tag}`
+    return `command-fixes: this command opens with the assignment \`${head.slice(0, 60)}\` and was not rewritten (its value is not plain, it is set only when a step before it succeeds or only in a background job, it changes later, the shell or a program may read it, or a delete, push or kill is in the command). No allow rule matches past a one-off variable, so write the value out in each command next time ${tag}`
   }
   if (head === 'export') {
     return `command-fixes: \`export\` changes the environment of every later step, so it is not inlined. No allow rule matches it; next time call the tool by its full path (for example ~/.local/.../bin/pnpm) instead of exporting PATH ${tag}`

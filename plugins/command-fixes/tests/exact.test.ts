@@ -48,6 +48,19 @@ test('a conditional variable used past the end of its && chain stays; one used o
   expect(fix('S=x && b $S; c $S')).toBe('b x; c x')
 })
 
+test('a variable set in a background job stays when it is used after the &; one used only inside the job is written out', () => {
+  same('S=x && b $S & c $S')
+  same('S=x && b & c $S')
+  same('S=x && b $S || d & c $S')
+  same('S=x && b $S | d & c "${S}"')
+  same('a; S=x &&\nb $S & c $S')
+  expect(fix('S=x && b $S & c')).toBe('b x & c')
+  expect(fix('S=x && b $S && c $S &')).toBe('b x && c x &')
+  expect(fix('S=x; b $S & c $S')).toBe('b x & c x')
+  expect(fix('S=x && b $S; c $S & d $S')).toBe('b x; c x & d x')
+  expect(fix('S=x && b $S &>f; c $S')).toBe('b x &>f; c x')
+})
+
 test('a glob held in a variable or an item stays in bash, which expands it', () => {
   same("P='*.md'; wc -l $P")
   same('F=src/*.ts; wc -l $F')
