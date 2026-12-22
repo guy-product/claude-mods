@@ -16,7 +16,7 @@ Install prints "5 userConfig options not yet set". The defaults apply, so this i
 ## Rules
 
 Each rule checks the machine once per session (OS, shell, `python`, `sed`) and only fires where it applies. Commands that delete, push, kill or force are never rewritten.
-A variable or loop is written out only when that means the same thing. It stays as written when the variable is one the shell or the environment uses (`HOME`, `PATH`, `IFS`), when nothing in the command shows its use, when it is set after `&&` and used past the end of that `&&` chain (`test && S=x; ls $S`), when it is set in a background job and used after its `&` (`S=x && a $S & b $S`), when the command runs `source`, `eval`, `trap` or `set`, when a loop body ends in `&`, or when bash would expand a glob in the value.
+A variable or loop is written out only when that means the same thing. It stays as written when the variable is one the shell or the environment uses (`HOME`, `PATH`, `IFS`), when nothing in the command shows its use, when it is set after `&&` and used past the end of that `&&` chain (`test && S=x; ls $S`), when it is set in a background job and used after its `&` (`S=x && a $S & b $S`), when the next step reads the exit status it sets (`a; S=x; echo $? $S`), when the command runs `source`, `eval`, `trap` or `set`, when a loop body ends in `&`, or when bash would expand a glob in the value.
 
 | Rule | Where | What it does |
 | --- | --- | --- |
