@@ -77,7 +77,7 @@ When rows disagree, a deny wins; an ask still lets any other hook or settings ru
 
 Each denies by default, except `locks-file`, which asks. Programs that run the command given to them are opened up:
 
-- shells: `bash -c`, `eval`, `$( )`, `trap`, `cmd /c`, `pwsh -Command`, `Invoke-Expression`, `Start-Process`
+- shells: `bash -c`, a script on stdin (`bash <<EOF`, `cat <<EOF | bash`, `bash <<< "..."`), `eval`, `$( )`, `trap`, `cmd /c`, `pwsh -Command`, `Invoke-Expression`, `Start-Process`
 - in front of a command: `sudo`, `doas`, `env`, `timeout`, `nice`, `nohup`, `time`, `stdbuf`, `setsid`, `flock`, `ionice`, `taskset`, `chronic`, `unbuffer`, `strace`, `winpty`, `busybox` and similar
 - given a command line: `su -c`, `runuser`, `script -c`, `flock -c`, `watch`
 - run once per item: `xargs`, `parallel`, `find -exec` (`-execdir`, `-ok`, `-okdir`), `fd -x`

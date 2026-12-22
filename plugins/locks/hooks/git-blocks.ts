@@ -1,4 +1,4 @@
-import { bare, headOf, lead, openRunner, parse } from './shared/shell'
+import { SHELLS, bare, headOf, lead, openRunner, parse } from './shared/shell'
 import { toBash } from './shared/powershell'
 
 // The hard blocks: git commands that rewrite or drop history or uncommitted
@@ -99,8 +99,6 @@ export function gitBlock(args: string[]): Hit | undefined {
       return undefined
   }
 }
-
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'fish'])
 
 /** The command line a shell, eval or a PowerShell runner is given, or undefined for any other program. */
 function shellText(w: string[]): string | undefined {
