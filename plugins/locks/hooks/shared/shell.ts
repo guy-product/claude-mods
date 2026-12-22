@@ -8,7 +8,8 @@
 // it runs in (`group`: a path of ( ) groups, '' at top level, '?' after a `)` with no `(`, as in a case pattern). Here-doc bodies
 // and # comments are skipped, so their text is never read as commands or quotes, but bash runs the
 // substitutions in the body of a here-doc whose delimiter has no quote or backslash: those join the
-// `subs` of the command it feeds. `before` and
+// `subs` of the command it feeds. So does the whole body when a shell reads its script from stdin
+// (`bash <<EOF`, `cat <<EOF | sudo sh -s`, `bash <<< "x"`). `before` and
 // `after` are the operators between a command and its neighbours (`;`, `\n`,
 // `&&`, `||`, `|`, `&`, `(`, `)`, `{`, `}`), so a reader can
 // tell whether a command's success gates the next.
@@ -33,7 +34,10 @@ export type Simple = {
 
 // A here-doc whose body is still to come. live: its delimiter has no quote or backslash, so the
 // substitutions in the body run, for `owner`, the command it feeds.
-type Doc = { delim: string; live: boolean; owner?: Simple }
+type Doc = { delim: string; live: boolean; owner?: Simple; feed?: Feed }
+
+// Text given to a command's stdin: to `owner`, or (`block`) to the { } or ( ) that ends with it.
+type Feed = { text: string; owner?: Simple; block?: boolean }
 
 // The here-doc delimiter at `i` (just past `<<`), quotes and backslashes off, whether its body is
 // live, and the index after it.
@@ -58,7 +62,7 @@ function heredocAt(cmd: string, i: number): { delim: string; live: boolean; end:
 }
 
 // The index after the pending here-doc bodies that start at `i`. Inside $( )
-// the delimiter may share its line with the closing paren, as in bash. `onBody` gets each live body.
+// the delimiter may share its line with the closing paren, as in bash. `onBody` gets each body.
 function skipBodies(cmd: string, i: number, heredocs: Doc[], inSub: boolean, onBody?: (doc: Doc, body: string) => void): number {
   for (let doc = heredocs.shift(); doc; doc = heredocs.shift()) {
     const delim = doc.delim.trim()
@@ -79,7 +83,7 @@ function skipBodies(cmd: string, i: number, heredocs: Doc[], inSub: boolean, onB
       i = nl < 0 ? cmd.length : nl + 1
       if (to < cmd.length) break
     }
-    if (doc.live) onBody?.(doc, cmd.slice(from, to))
+    onBody?.(doc, cmd.slice(from, to))
   }
   return i
 }
@@ -188,30 +192,32 @@ export function bare(w: string): string {
   return out
 }
 
-// The substitutions that run in a live here-doc body: it reads like double-quoted text, but a " in
-// it is a plain character, and a backslash newline is gone before anything else is read.
-const bodySubs = (body: string): string[] => readDouble(body.replace(/\\([\s\S])/g, (m, c: string) => (c === '\n' ? '' : m)), 0, true).subs
+// A live here-doc body as the command gets it (`text`), and the substitutions that run in it: it
+// reads like double-quoted text, but a " in it is a plain character, and a backslash newline is gone
+// before anything else is read.
+const readBody = (body: string) => readDouble(body.replace(/\\([\s\S])/g, (m, c: string) => (c === '\n' ? '' : m)), 0, true)
 
 // The double-quoted text starting at `i`: its value, the command
-// substitutions in it, and the index after the closing quote. `body`: a here-doc body, read to its end.
+// substitutions in it, and the index after the closing quote. `body`: a here-doc body, read to its end,
+// where a substitution leaves an empty $(): what it printed is not known, and it has run by then.
 function readDouble(cmd: string, i: number, body = false): { text: string; subs: string[]; end: number } {
   let text = ''
   const subs: string[] = []
   while (i < cmd.length && (body || cmd[i] !== '"')) {
     // In double quotes a backslash escapes only $ ` " \ and a newline, as
     // in bash; before anything else it stays ("C:\Temp" keeps its slashes).
-    if (cmd[i] === '\\' && i + 1 < cmd.length && '$`"\\\n'.includes(cmd[i + 1] ?? '')) {
+    if (cmd[i] === '\\' && i + 1 < cmd.length && (body ? '$`\\\n' : '$`"\\\n').includes(cmd[i + 1] ?? '')) {
       if (cmd[i + 1] !== '\n') text += cmd[i + 1]
       i += 2
     } else if (cmd[i] === '$' && cmd[i + 1] === '(') {
       const s = subAt(cmd, i)
       subs.push(s.sub)
-      text += cmd.slice(i, s.end)
+      text += body ? '$()' : cmd.slice(i, s.end)
       i = s.end
     } else if (cmd[i] === '`') {
       const j = closeTick(cmd, i + 1)
       subs.push(cmd.slice(i + 1, j).replace(body ? /\\([$`\\])/g : /\\([$`"\\])/g, '$1'))
-      text += cmd.slice(i, j + 1)
+      text += body ? '$()' : cmd.slice(i, j + 1)
       i = j + 1
     } else text += cmd[i++]
   }
@@ -239,6 +245,9 @@ export function parse(cmd: string): Simple[] {
     else odd = true
   }
   const heredocs: Doc[] = []
+  const feeds: Feed[] = []
+  let strings: string[] = [] // the here-strings of the command being read
+  let stdin = true // false: the redirect being read is on another descriptor (3<<EOF)
   let ops: string[] = []
   const op = (t: string) => ops.push(t)
   let i = 0
@@ -256,6 +265,7 @@ export function parse(cmd: string): Simple[] {
       wantInput = false
     } else if (skipNextWord) {
       skipNextWord = false
+      if (stdin) strings.push(word)
     } else {
       words.push(word)
       starts.push(wordAt)
@@ -282,6 +292,7 @@ export function parse(cmd: string): Simple[] {
       if (prev) prev.after = ops
       out.push({ words, assigns, redirects, inputs, subs, group: odd ? '?' : groups.join('.'), before: ops, after: [], starts, from, end: Math.max(from, end) })
       for (const d of heredocs) d.owner ??= out.at(-1)
+      for (const text of strings) feeds.push({ text, owner: out.at(-1) })
       ops = []
     }
     words = []
@@ -289,6 +300,7 @@ export function parse(cmd: string): Simple[] {
     redirects = []
     inputs = []
     subs = []
+    strings = []
   }
 
   while (i < cmd.length) {
@@ -336,11 +348,13 @@ export function parse(cmd: string): Simple[] {
       endSimple()
       op('\n')
       i++
-      // Skip each pending here-doc body, up to its delimiter line, but for the substitutions that run.
+      // Skip each pending here-doc body, up to its delimiter line, but for the substitutions that run
+      // and, once the whole text is read, the script of a shell.
       i = skipBodies(cmd, i, heredocs, false, (doc, body) => {
+        const read = doc.live ? readBody(body) : { text: body, subs: [] }
         const owner = doc.owner ?? out.at(-1)
-        if (owner) owner.subs.push(...bodySubs(body))
-        else subs.push(...bodySubs(body))
+        ;(owner ? owner.subs : subs).push(...read.subs)
+        if (doc.feed) feeds.push({ owner: doc.owner, ...doc.feed, text: read.text })
       })
       continue
     }
@@ -430,7 +444,9 @@ export function parse(cmd: string): Simple[] {
       continue
     }
     if (c === '<') {
+      stdin = true
       if (hasWord && /^\d+$/.test(word)) {
+        stdin = Number(word) === 0
         word = ''
         hasWord = false
       } else endWord()
@@ -440,7 +456,9 @@ export function parse(cmd: string): Simple[] {
       }
       if (cmd[i + 1] === '<' && cmd[i + 2] !== '<') {
         const h = heredocAt(cmd, i + 2)
-        if (h) heredocs.push(h)
+        // After a closing } or ) it feeds that whole group.
+        const block = !words.length && /^[})]$/.test(ops.at(-1) ?? '')
+        if (h) heredocs.push({ ...h, ...(stdin ? { feed: { text: '', ...(block ? { block, owner: out.at(-1) } : {}) } } : {}) })
         i = h ? h.end : i + 2
         continue
       }
@@ -467,7 +485,63 @@ export function parse(cmd: string): Simple[] {
   endSimple()
   const last = out.at(-1)
   if (last) last.after = ops
+  for (const { text, owner, block } of feeds) {
+    const shell = owner && scriptReader(out, out.indexOf(owner), block ? -1 : 0)
+    if (shell) shell.subs.push(text)
+  }
   return out
+}
+
+/** Programs that run the script given to them, on stdin when no other is named. */
+export const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'ash', 'mksh', 'fish'])
+const STDIN_FILE = /^\/dev\/(stdin|fd\/0)$/
+// Programs that pass the lines of their stdin on, for `cat <<EOF | bash`.
+const FILTERS = new Set(['cat', 'tee', 'sed', 'gsed', 'grep', 'egrep', 'envsubst', 'tr', 'head', 'tail'])
+
+// Whether a command is a shell that runs what it reads on stdin: no script file, no -c, no -n.
+function readsScript(s: Simple): boolean {
+  const w = unwrap(s.words)
+  // xargs keeps stdin for itself.
+  if (s.words.slice(0, s.words.length - w.length).some(a => (ALIASES[headOf(a)] || headOf(a)) === 'xargs')) return false
+  if (w[0] === 'source' || w[0] === '.') return STDIN_FILE.test(w[1] ?? '')
+  if (!SHELLS.has(headOf(w[0]))) return false
+  let forced = false // -s: the operands are the script's arguments
+  for (let i = 1; i < w.length; i++) {
+    const a = w[i] ?? ''
+    if (a === '-' || a === '--') return forced || w[i + 1] === undefined || STDIN_FILE.test(w[i + 1] ?? '')
+    if (a === '--version' || a === '--help') return false
+    if (a === '--rcfile' || a === '--init-file') i++
+    else if (/^[-+][^-]/.test(a)) {
+      if (/^-.*[cn]/.test(a)) return false
+      if (/^-.*s/.test(a)) forced = true
+      // Each o or O takes a word: -euo pipefail, -O extglob.
+      for (const _ of a.match(/o/gi) ?? []) if (w[++i] === 'noexec' && a[0] === '-') return false
+    } else if (!a.startsWith('--')) return forced || STDIN_FILE.test(a)
+  }
+  return true
+}
+
+// The shell that runs the text given to command `k` on stdin, straight or down its pipeline. `dir`:
+// 0 the command alone, 1 the group it may open, -1 the group it closes; there each command is tried.
+function scriptReader(main: Simple[], k: number, dir: -1 | 0 | 1): Simple | undefined {
+  const group: Simple[] = []
+  let depth = 0
+  for (let j = k; main[j]; j += dir) {
+    for (const t of dir < 0 ? main[j]!.after : dir > 0 ? main[j]!.before : []) depth += /^[({]$/.test(t) ? dir : /^[)}]$/.test(t) ? -dir : 0
+    if (j !== k && depth <= 0) break
+    group.push(main[j]!)
+    if (depth <= 0) break
+  }
+  for (const s of dir < 0 ? group.reverse() : group) {
+    if (readsScript(s)) return s
+    const w = unwrap(s.words)
+    const files = w.slice(1).filter(a => !a.startsWith('-') || a === '-')
+    if (!FILTERS.has(headOf(w[0])) || (headOf(w[0]) === 'cat' && files.length && !files.includes('-'))) continue
+    if (s.after.find(t => !/^[)}\n]$/.test(t)) !== '|') continue
+    const found = scriptReader(main, main.indexOf(s) + 1, 1)
+    if (found) return found
+  }
+  return undefined
 }
 
 /** A program's name with its folder and .exe taken off: `/usr/bin/git` is `git`. */
