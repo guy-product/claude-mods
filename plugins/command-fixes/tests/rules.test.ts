@@ -264,8 +264,6 @@ test('a one-off variable is written out and its assignment dropped', () => {
   expect(fix(`S=${SP}; mkdir -p $S/th && ls $S`)).toBe(`mkdir -p ${SP}/th && ls ${SP}`)
   expect(fix(`S=${SP} && mkdir -p "$S/a" "\${S}/b"`)).toBe(`mkdir -p "${SP}/a" "${SP}/b"`)
   expect(fix('cd ~/x && D=drafts/a/visuals && mkdir -p $D && file $D/x.png')).toBe('cd ~/x && mkdir -p drafts/a/visuals && file drafts/a/visuals/x.png')
-  // `p && S=x; b` drops `&& S=x`, so b still runs when p fails, as before.
-  expect(fix('cd ~/x && S=/a/b; ls $S')).toBe('cd ~/x; ls /a/b')
   expect(fix('a; S=/q; b $S')).toBe('a; b /q')
   // Several, one after another; a newline separates statements too.
   expect(fix('W=/w/look; B=/w/flags\ngit -C $W log -1 && git -C $B log -1')).toBe('git -C /w/look log -1 && git -C /w/flags log -1')
@@ -290,6 +288,7 @@ test('inline-shell-var near-misses stay', () => {
   same('while x; do S=/a; done; ls $S') // inside a loop
   same('(S=/a; ls $S)') // inside a subshell
   same('a || S=/a; ls $S') // after ||
+  same('cd ~/x && S=/a/b; ls $S') // set only when the cd works
   same('S=/a FOO=1 cmd $S') // a prefix, not a statement
   same("S=/a; cat <<EOF\n$S\nEOF") // used in a heredoc
   same(`S=${SP}; rm -rf $S/new`) // destructive: never rewritten

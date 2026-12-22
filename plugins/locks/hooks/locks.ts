@@ -25,6 +25,7 @@ export type Call = Record<string, unknown> & { tool: string }
 
 const SHELL = /^(Bash|PowerShell)$/
 const PATH_TOOLS = /^(Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep)$/
+const FOLDER_TOOLS = /^(Glob$|Grep$|mcp__)/
 
 /** A glob as a regex on a forward-slash path. */
 export function globRe(glob: string): RegExp {
@@ -90,12 +91,13 @@ export function parseFile(text: string, from: 'user' | 'project', label: string)
     const id = typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `row ${i + 1}`
     const action = row.action === 'ask' || row.action === 'deny' ? row.action : undefined
     const tool = rx(typeof row.tool === 'string' ? `^(?:${row.tool})$` : undefined, '')
-    const path = typeof row.path === 'string' && row.path ? globRe(row.path) : undefined
+    const path = typeof row.path === 'string' && row.path.trim() ? globRe(row.path) : undefined
     const command = rx(row.command, 'i')
     const bad =
       typeof row.id !== 'string' ? 'no id'
       : !action ? 'action must be "ask" or "deny"'
       : row.tool !== undefined && !tool ? 'tool is not a valid regex'
+      : row.path !== undefined && !path ? 'path must be one glob string'
       : row.command !== undefined && !command ? 'command is not a valid regex'
       : !tool && !path && !command ? 'needs tool, path or command'
       : path && command ? 'use path or command, not both'
@@ -147,8 +149,10 @@ export function hitsOf(table: Table, call: Call, cwd: string | null, home: strin
       if (path === undefined) return false
       // A `~/` glob matches a path under the home folder.
       const h = home.replace(/\\/g, '/').replace(/\/$/, '')
-      const tilde = h && path.toLowerCase().startsWith(`${h.toLowerCase()}/`) ? `~${path.slice(h.length)}` : undefined
-      if (!l.path.test(path) && !(tilde && l.path.test(tilde))) return false
+      const re = l.path
+      const matches = (p: string) => re.test(p) || (h !== '' && p.toLowerCase().startsWith(`${h.toLowerCase()}/`) && re.test(`~${p.slice(h.length)}`))
+      // A search or MCP tool given the folder itself reads what is in it: `dir/` meets `dir/**`.
+      if (!matches(path) && !(FOLDER_TOOLS.test(tool) && matches(`${path}/`))) return false
     }
     return true
   })

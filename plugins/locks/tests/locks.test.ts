@@ -161,3 +161,26 @@ test('a ~/ glob matches a file under the home folder', async ($, on) => {
   const eng = engine(on, { files: { [USER]: file([{ id: 'ssh', path: '~/.ssh/**', action: 'deny' }]) } })
   await denied($, eng, { tool: 'Read', file_path: `${HOME}/.ssh/id_rsa` }, 'ssh')
 })
+
+const SSH = file([{ id: 'ssh', path: '~/.ssh/**', action: 'deny' }])
+for (const call of [
+  { tool: 'Grep', pattern: '.', path: '~/.ssh' },
+  { tool: 'Grep', pattern: '.', path: `${HOME}/.ssh/` },
+  { tool: 'Glob', pattern: '*', path: `${HOME}/.ssh` },
+])
+  test(`a folder row stops ${call.tool} on the folder itself: ${call.path}`, async ($, on) => {
+    await denied($, engine(on, { files: { [USER]: SSH } }), call, 'ssh')
+  })
+test('a folder row passes a Grep on another folder', async ($, on) => {
+  await passes($, engine(on, { files: { [USER]: SSH } }), { tool: 'Grep', pattern: '.', path: `${HOME}/.sshd` })
+})
+
+test('parseFile: a path that is not one glob string is skipped and named, not widened', () => {
+  const t = parseFile(file([
+    { id: 'gen', tool: 'Write|Edit', path: ['dist/**', 'gen/**'], action: 'deny' },
+    { id: 'blank', tool: 'Write', path: '', action: 'deny' },
+    { id: 'ok', tool: 'Write', path: 'dist/**', action: 'deny' },
+  ]), 'user', 'u')
+  expect(t.locks.map(l => l.id)).toEqual(['ok'])
+  expect(t.problems).toEqual(['u gen: path must be one glob string, skipped', 'u blank: path must be one glob string, skipped'])
+})

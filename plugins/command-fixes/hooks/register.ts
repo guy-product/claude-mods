@@ -32,6 +32,8 @@ const PROBE = [
   'command -v tailscale >/dev/null 2>&1 && echo CF_TS=1',
   `test -x '${TAILSCALE_APP}' && echo CF_TSAPP=1`,
   'sed --version >/dev/null 2>&1 || echo CF_BSDSED=1',
+  // Names only, never values: a variable that is already exported is read by every program.
+  "env | LC_ALL=C sed -n -E 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/CF_ENV=\\1/p'",
   'true',
 ].join('; ')
 
@@ -47,6 +49,7 @@ export const parseProbe = (stdout: string, shell: string | undefined): Facts => 
     isBsdSed: isDarwin && has('CF_BSDSED'),
     hasTailscaleCli: has('CF_TS'),
     hasTailscaleApp: has('CF_TSAPP'),
+    exported: new Set([...stdout.matchAll(/^CF_ENV=(\w+)\s*$/gm)].map(m => m[1]!)),
   }
 }
 
@@ -180,7 +183,8 @@ export const register: Register = (on, options) => {
       if (settings.macOpenApp !== undefined) f = { ...f, macOpenApp: settings.macOpenApp }
       const allows = modeAllows(e.agentId)
       rewrite = settings.rewriteInPlace && allows.rewrite
-      fixed = fixCommand(e.command, f, settings.rules, allows.setup ? settings.setupRules : new Set())
+      // No probe, no list of exported names: a dropped variable could be one.
+      fixed = fixCommand(e.command, f, settings.rules, allows.setup && f.exported ? settings.setupRules : new Set())
       warns = settings.warnTwoRepoCommit ? warnings(e.command) : []
       const inlined = fixed.changes.some(c => SETUP_RULES.has(c.rule))
       const setup = inlined || !allows.setup ? undefined : setupWarning(e.command)

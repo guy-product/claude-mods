@@ -20,9 +20,9 @@ const TITLE_NOUN = String.raw`(?:(?:session|tab|chat)\s+(?:title|name)|titles?|t
 // "title should be X", "rename the session to X", "call this session X". A bare "rename it to X"
 // is often about code, so it is not caught.
 const NAME_IT = new RegExp(
-  String.raw`(?:\b${TITLE_NOUN}\s+(?:should|must|needs\s+to|has\s+to|could)\s+(?<verb>be|say|read)\b`
+  String.raw`(?:\b(?<noun>${TITLE_NOUN})\s+(?:should|must|needs\s+to|has\s+to|could)\s+(?<verb>be|say|read)\b`
   + String.raw`|\brename\s+(?:(?:the|this|my)\s+)?(?:session|tab|chat)\s+(?:to|as)\b`
-  + String.raw`|\bcall\s+(?:the|this)\s+(?:session|tab|chat)\b)\s*:?\s*(?<rest>.+)$`,
+  + String.raw`|\bcall\s+(?<call>the|this)\s+(?:session|tab|chat)\b)\s*:?\s*(?<rest>.+)$`,
   'is',
 )
 
@@ -49,10 +49,28 @@ const JUDGED = new RegExp(
 const DESCRIBES = new RegExp(
   String.raw`^(?:a\s+bit\s+|much\s+|way\s+|more\s+|less\s+|a\s+lot\s+)?`
   + String.raw`(?:shorter|longer|clearer|better|simpler|specific|different|clear|short|long|about\b|more\b|less\b`
-  + String.raw`|the\s+(?:project|feature|topic|subject|work|overall)\b|what\b|something\b|based\b)`,
+  + String.raw`|the\s+(?:project|feature|topic|subject|work|overall)\b|what\b|something\b|based\b|(?:title|sentence)\s+case\b)`,
   'i',
 )
-const QUOTED = /["“`']([^"”`']{2,60})["”`']/
+// Words that style a title on a page: "the title should be bold". Lowercase only: "Dark Mode" is a name.
+const STYLES = new RegExp(
+  String.raw`^(?:(?:also|always|all|not|more|a\s+bit|slightly|vertically|horizontally|left|right)[\s-]+)*`
+  + String.raw`(?:bold|italic|underlined|center(?:ed)?|centred?|aligned|align|(?:in|on|at|to|above|below|under|inside|next)\b|top|bottom|left|right|sticky|fixed`
+  + String.raw`|visible|hidden|shown|displayed|removed|clickable|editable|optional|required|responsive|translated|truncated|wrapped|escaped`
+  + String.raw`|(?:big|small|larg|dark|light|thick|thin|wid|narrow)(?:e|er|ger)?|uppercase|lowercase|capitalized|(?:upper|lower|all)[\s-]+(?:case|caps)`
+  + String.raw`|black|white|gray|grey|red|green|blue|yellow|orange|purple|pink|\d+\s*(?:px|r?em|pt)|h[1-6])\b`,
+)
+// What follows "call this chat ..." when it is code being called, not a session being named.
+const CALLED = new RegExp(
+  String.raw`^(?:(?:apis?|endpoints?|function|method|handler|hook|route|url`
+  + String.raw`|with|without|from|in|on|at|to|for|by|via|using|when|if|once|until|after|before|and|or|then|again|twice|directly|is|was|it)\b`
+  + String.raw`|(?:Completions?\s+)?(?:API|SDK|URL)s?\b(?!\s+\p{Lu})|Completions?\b(?!\s+\p{Lu}))`,
+  'u',
+)
+// A title rather than a description: "Search Revamp", "iOS Crash", "2026 Roadmap", or a script with no capitals.
+const LOOKS_NAMED = /^(?:\p{Ll}?\p{Lu}|\p{Lo}|\p{N}.*\p{Lu})/u
+// A quote opens and closes at a word's edge, so the apostrophes in "the project's name" are none.
+const QUOTED = /(?<![\p{L}\p{N}])["“`']([^"”`']{2,60})["”`'](?![\p{L}\p{N}])/u
 const STOP_AT = /\s+(?:instead|please|thanks|because|since|not|so\s+that)\b|[.!?;,]\s|[.!?;]$/i
 
 // "the page title is wrong" is about a page, not this session.
@@ -80,14 +98,21 @@ const trimChars = (s: string, chars: string): string => {
   return s.slice(a, b)
 }
 
+/** Is "call the chat ..." about code? After "the", only a quoted or a capitalized title names the session. */
+const isCode = (call: string | undefined, rest: string): boolean =>
+  call !== undefined && (CALLED.test(rest) || (call.toLowerCase() === 'the' && !/^["“`']/.test(rest) && !LOOKS_NAMED.test(rest)))
+
 /** What a prompt says about the session title, or undefined when it says nothing about it. */
 export const titleFeedback = (own: string): TitleFeedback | undefined => {
   if (!own || own.length > 600) return undefined
   if (aboutSession(own, KEEP_IT.exec(own))) return { kind: 'keep' }
   const m = NAME_IT.exec(own)
   if (m !== null && !aboutSession(own, m)) return undefined
-  if (m !== null) {
-    const rest = (m.groups?.rest ?? '').trim()
+  const rest = (m?.groups?.rest ?? '').trim()
+  if (m !== null && !isCode(m.groups?.call, rest)) {
+    const noun = m.groups?.noun
+    // A bare "title" being styled is one on a page; "the session title should be bold" is not.
+    if (noun !== undefined && /^titles?$/i.test(noun) && STYLES.test(rest) && !DESCRIBES.test(rest)) return undefined
     const q = QUOTED.exec(rest)
     if (q !== null) return { kind: 'name', title: q[1]!.trim() }
     const verb = m.groups?.verb
@@ -95,27 +120,42 @@ export const titleFeedback = (own: string): TitleFeedback | undefined => {
     const line = rest.split('\n')[0] ?? ''
     const cut = STOP_AT.exec(line)
     const title = trimChars((cut === null ? line : line.slice(0, cut.index)).trim(), '"\'`*.,:;!?() ').trim()
-    if (title !== '' && title.split(/\s+/).length <= 6 && !DESCRIBES.test(title)) return { kind: 'name', title }
+    // After "should be" a lowercase phrase is as likely a description ("two words"): only a capital names.
+    const isName = noun === undefined || LOOKS_NAMED.test(title)
+    if (isName && title !== '' && title.split(/\s+/).length <= 6 && !DESCRIBES.test(title)) return { kind: 'name', title }
     return { kind: 'judge' }
   }
   if (aboutSession(own, JUDGED.exec(own))) return { kind: 'judge' }
   return undefined
 }
 
+const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/
+
 /**
- * The rules file with one correction appended under CORRECTIONS_HEADING (added at the end when
- * missing): the date, the title it was about, then the comment quoted verbatim. Undefined when the
- * same comment is already the last entry.
+ * The rules file with one correction appended at the end of its corrections section, found as
+ * titleRules finds it (a new CORRECTIONS_HEADING section at the end of the file when missing): the
+ * date, the title it was about, then the comment quoted verbatim. Undefined when the same comment is
+ * already the last entry.
  */
 export const withCorrection = (text: string, own: string, current: string, date: string): string | undefined => {
   const quoted = own.split('\n').map(l => `  > ${l}`).join('\n')
-  if (text.replace(/\n+$/, '').endsWith(quoted)) return undefined
-  const head = `- ${date}${current ? `, title was "${current}"` : ''}:`
+  const lines = text.split('\n')
+  const levels = lines.map(l => HEADING.exec(l)?.[1]?.length ?? 0)
+  const at = lines.findIndex(l => HEADING.exec(l)?.[2]?.toLowerCase() === CORRECTIONS_HEADING.slice(3).toLowerCase())
+  // The section ends at the next heading of its level or higher.
+  const next = at < 0 ? -1 : levels.findIndex((n, i) => i > at && n > 0 && n <= levels[at]!)
+  const section = next < 0 ? text : lines.slice(0, next).join('\n')
+  if (section.trimEnd().endsWith(quoted.trimEnd())) return undefined
+  const entry = `- ${date}${current ? `, title was "${current}"` : ''}:\n${quoted}\n`
+  if (next >= 0) {
+    const isEmpty = lines.slice(at + 1, next).every(l => l.trim() === '')
+    return `${section.trimEnd()}\n${isEmpty ? '\n' : ''}${entry}\n${lines.slice(next).join('\n')}`
+  }
   let add = ''
-  if (!text.split('\n').some(l => l.trim() === CORRECTIONS_HEADING)) {
+  if (at < 0) {
     add += (text !== '' && !text.endsWith('\n\n') ? (text.endsWith('\n') ? '\n' : '\n\n') : '') + `${CORRECTIONS_HEADING}\n\n`
   } else if (!text.endsWith('\n')) {
     add += '\n'
   }
-  return `${text}${add}${head}\n${quoted}\n`
+  return `${text}${add}${entry}`
 }

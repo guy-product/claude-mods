@@ -26,7 +26,8 @@ import { DEFAULT_RULES_FILE, SEED_RULES } from './title-seed'
 //      prompts and the current title; the next prompt applies its answer if it
 //      differs.
 //   5. a title we did not set (a rename by the user or by Claude, or a session that
-//      already had a title) is never changed again.
+//      already had a title) is never changed again, unless the whole title is a harness
+//      name ("Subagent Handback").
 //   6. a model answer made of harness words ("Subagent Handback") is dropped.
 //   7. a prompt that comments on the title ("the title should be X", "bad title", "keep the
 //      title") is appended verbatim, with the date, to the rules file. "Should be X" sets X now
@@ -84,15 +85,18 @@ export const ownWords = (prompt: string): string => {
   return (cut === -1 ? lines : lines.slice(0, cut)).join('\n').trim()
 }
 
+// `/review`, `/plugin:skill` or a folder's `/apps/web:deploy`; `/Users/me/a.ts fails` is a path.
+const SLASH_COMMAND = /^\/(?:[^\s/]*|[\w-]+(?:\/[\w-]+)*:[\w:-]+)(?:\s|$)/
+
 /** True for a prompt that never names a session: machine-made, empty, or a slash command. */
 export const isSkipped = (prompt: string): boolean => {
   const own = ownWords(prompt)
-  return own === '' || own.startsWith('/')
+  return own === '' || SLASH_COMMAND.test(own)
 }
 
 /**
- * Harness and tool words that never make a title. A title holding one of these phrases, or made
- * only of harness words, is rejected.
+ * Harness and tool words that never make a title. A model answer holding one of these phrases, or
+ * made only of harness words, is rejected. A hand title is judged by `isHarnessName` instead.
  */
 const HARNESS_PHRASES = [
   'subagent handback', 'subagent hand back', 'handback', 'task notification', 'tool result', 'tool use', 'tool call',
@@ -111,6 +115,15 @@ export const isHarnessTitle = (title: string): boolean => {
   // A phrase as spaced words, or run together as one word ("TaskNotification").
   if (HARNESS_PHRASES.some(p => spaced.includes(` ${p} `) || words.includes(p.replaceAll(' ', '')))) return true
   return words.every(w => HARNESS_WORDS.has(w))
+}
+
+/**
+ * A hand title that is only a harness name ("Subagent Handback", "TaskNotification"), so it may be
+ * replaced. The phrase must be the whole title: "Tool Call Parser" and "Final Report" name a subject.
+ */
+export const isHarnessName = (title: string): boolean => {
+  const name = title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  return HARNESS_PHRASES.some(p => name === p || name === p.replaceAll(' ', ''))
 }
 
 /** The model's reply as a title: first line, no quotes, 60 chars. */
@@ -227,7 +240,7 @@ Messages:
 ${recent.map((m, i) => `${i + 1}. ${m}`).join('\n')}`
 
 /**
- * A fresh title from the recent prompts only: for a hand title made of harness words, since that
+ * A fresh title from the recent prompts only: for a hand title that is a harness name, since that
  * title says nothing, and after a comment that judged the title `avoid`.
  */
 const contextAsk = (recent: string[], avoid?: string): string =>
@@ -311,7 +324,7 @@ export const register: Register = (on, options) => {
     }
 
     // Later prompt: apply the model's title, and every 5 real prompts ask again.
-    // A title we did not set was set by hand: keep it until the next mark.
+    // A title we did not set was set by hand: keep it for good, unless it is a harness name.
     if (mine !== null && current !== '') {
       let state: AutoTitlePending = mine
       let out = res
@@ -329,8 +342,8 @@ export const register: Register = (on, options) => {
         // this, one lost ask froze the title for the rest of the session.
         const now = await $.clock.now()
         const alive = state.asking === true && now - (state.askedAt ?? 0) < STALE_MS
-        // A title set by hand stays for good unless it is harness words.
-        const locked = state.hand === true && !isHarnessTitle(state.fallback)
+        // A title set by hand stays for good unless it is a harness name.
+        const locked = state.hand === true && !isHarnessName(state.fallback)
         if (count % EVERY === 0 && !alive && !locked) {
           state = { ...state, asking: true, askedAt: now }
           const ask = isHarnessTitle(state.fallback) ? contextAsk(recent) : retitleAsk(state.fallback, recent)
@@ -345,7 +358,7 @@ export const register: Register = (on, options) => {
     if (!real) return res
 
     // First real prompt of a session titled by hand: keep the title for good
-    // (rule 5); the count runs only so a harness-word title is replaced at
+    // (rule 5); the count runs only so a harness-name title is replaced at
     // the 5-prompt mark.
     if (current !== '') {
       const sessionId = e.session_id

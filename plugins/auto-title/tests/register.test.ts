@@ -1,7 +1,7 @@
 import type { ModelCompleteResult, On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { DEFAULT_MODEL, isHarnessTitle, localDate, readOptions } from '../hooks/register'
+import { DEFAULT_MODEL, isHarnessName, isHarnessTitle, localDate, readOptions } from '../hooks/register'
 import { titleFeedback, withCorrection } from '../hooks/title-feedback'
 import { titleRules } from '../hooks/title-rules'
 
@@ -265,6 +265,33 @@ test('a the model title made of harness words is rejected and the title kept', a
   expect(w.asks.length).toBe(2)
   expect(w.asks[1]?.prompt).toContain('Never use harness or tool words')
   expect((await $.classic.UserPromptSubmit({ prompt: 'six', source: 'user', session_title: 'plan the GTM' })).sessionTitle).toBeUndefined()
+})
+
+for (const title of ['Tool Call Parser', 'Slack Task Notification Fix', 'Handback Review', 'Final Report', 'Agent Tools'])
+  test(`a hand title with harness words in it is never replaced: ${title}`, async ($, on) => {
+    const w = replies(on, ['Model Title'])
+    for (const p of ['one', 'two', 'three', 'four', 'five', 'six', 'seven']) {
+      expect((await $.classic.UserPromptSubmit({ prompt: p, source: 'user', session_title: title })).sessionTitle).toBeUndefined()
+      await w.clock.settle()
+    }
+    expect(w.asks.length).toBe(0)
+  })
+
+test('a title the user names in a prompt is kept with harness words in it', async ($, on) => {
+  const w = replies(on, ['Model Title'])
+  expect((await $.classic.UserPromptSubmit({ prompt: 'the title should be "Tool Call Parser"', source: 'user', session_title: 'Old Name' })).sessionTitle).toBe('Tool Call Parser')
+  for (const p of ['one', 'two', 'three', 'four', 'five', 'six']) {
+    expect((await $.classic.UserPromptSubmit({ prompt: p, source: 'user', session_title: 'Tool Call Parser' })).sessionTitle).toBeUndefined()
+    await w.clock.settle()
+  }
+  expect(w.asks.length).toBe(0)
+})
+
+test('only a whole harness name counts as one for a hand title', () => {
+  for (const bad of ['Subagent Handback', 'subagent hand-back', 'Task Notification', 'TaskNotification', 'Tool Result', 'Agent Message']) expect(isHarnessName(bad)).toBe(true)
+  for (const good of ['Tool Call Parser', 'Final Report', 'System Messages', 'Billing Report', '\u{1F680}']) expect(isHarnessName(good)).toBe(false)
+  // Model answers keep the wide list.
+  for (const t of ['Tool Call Parser', 'Final Report']) expect(isHarnessTitle(t)).toBe(true)
 })
 
 test('harness-word titles are spotted; subject titles pass', () => {

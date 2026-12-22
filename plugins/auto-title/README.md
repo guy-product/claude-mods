@@ -2,7 +2,7 @@
 
 Names an untitled Claude Code session from its first real prompt, then swaps in a short title written by a small model.
 Every 5 prompts it asks again and renames the session only when the overall work moved on.
-A title you set by hand is never changed. Tell it "the title should be X", "keep the title" or "bad title" and it acts on the comment and remembers it.
+A title you set by hand is never changed, unless it is only a harness name such as "Subagent Handback". Tell it "the title should be X", "keep the title" or "bad title" and it acts on the comment and remembers it.
 
 ## Install
 
@@ -30,13 +30,13 @@ All optional; set them as the Install section shows.
 - Next prompt: the model's title replaces those words, unless you renamed the session in between.
 - Every 5 real prompts the model sees the last 5 and the current title, and keeps it unless the work changed.
 - Machine turns (subagent hand-backs, task notifications, system reminders, slash commands) never title a session or count toward the 5.
-- A model answer made of harness words ("Subagent Handback", "Task Notification") is dropped. A hand title made of them is replaced at the next 5-prompt mark.
+- A model answer made of harness words ("Subagent Handback", "Task Notification") is dropped. A hand title is replaced, at the next 5-prompt mark, only when the whole title is such a name; "Tool Call Parser" and "Final Report" stay.
 - Rules: the bundled seed rules until the rules file exists. Your first comment on a title writes the seed to the rules file, then appends the comment verbatim with the local date under "Session title corrections". Edit the file freely. If it has a "Session title rules" heading, only that section (plus the corrections) is sent.
 
 ## Limits
 
 - The title only changes when you send a prompt: the engine has no other way to set it, so the model's title shows one prompt late.
-- Comment detection is English-only and pattern based; "rename it to X" alone is ignored, since that is usually about code.
+- Comment detection is English-only and pattern based; "rename it to X" alone is ignored, since that is usually about code. "The title should be X" sets X when it is quoted or starts with a capital; a lowercase X asks the model again, and a style ("bold", "centered") is taken as a page's title and ignored. "Call the session X" needs the same quotes or capitals.
 - Each title ask is one small model call (about one per 5 prompts) on your Claude Code account.
 - Works on Windows, macOS and Linux.
 

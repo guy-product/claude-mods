@@ -1,4 +1,4 @@
-import { parse, unwrap } from './shared/shell'
+import { bare, parse, unwrap } from './shared/shell'
 import { toBash } from './shared/powershell'
 
 // The hard blocks: git commands that rewrite or drop history or uncommitted
@@ -37,7 +37,7 @@ function gitSub(args: string[]): { sub: string; rest: string[] } {
     const a = args[i] ?? ''
     i += /^(-C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env)$/.test(a) ? 2 : 1
   }
-  return { sub: args[i] ?? '', rest: args.slice(i + 1) }
+  return { sub: bare(args[i] ?? ''), rest: args.slice(i + 1) }
 }
 
 const PUSH_TAKES = /^(-o|--push-option|--repo|--receive-pack|--exec)$/
@@ -46,7 +46,8 @@ const WHOLE_TREE = new Set(['.', './', ':/', ':/*', '*', ':(top)'])
 /** The hard block a git command (its words after `git`) hits, or undefined. */
 export function gitBlock(args: string[]): Hit | undefined {
   const { sub, rest } = gitSub(args)
-  const flags = rest.filter(a => a.startsWith('-'))
+  const flags = rest.filter(a => a.startsWith('-')).map(bare)
+  const action = bare(rest[0] ?? '')
   const has = (re: RegExp) => flags.some(a => re.test(a))
   const hit = (id: BlockId, what: string): Hit => ({ id, what: what.trim() })
   switch (sub) {
@@ -76,7 +77,7 @@ export function gitBlock(args: string[]): Hit | undefined {
     case 'filter-repo':
       return hit('history-rewrite', `git ${sub}`)
     case 'reflog':
-      return rest[0] === 'expire' || rest[0] === 'delete' ? hit('reflog-expire', `git reflog ${rest[0]}`) : undefined
+      return action === 'expire' || action === 'delete' ? hit('reflog-expire', `git reflog ${action}`) : undefined
     case 'gc':
       return has(/^--prune=(now|all)$/) || (rest.includes('--prune') && /^(now|all)$/.test(rest[rest.indexOf('--prune') + 1] ?? ''))
         ? hit('gc-prune', 'git gc --prune=now')
@@ -84,7 +85,7 @@ export function gitBlock(args: string[]): Hit | undefined {
     case 'prune':
       return has(/^(-n|--dry-run)$/) ? undefined : hit('prune', 'git prune')
     case 'stash':
-      return rest[0] === 'clear' || rest[0] === 'drop' ? hit('stash-drop', `git stash ${rest[0]}`) : undefined
+      return action === 'clear' || action === 'drop' ? hit('stash-drop', `git stash ${action}`) : undefined
     case 'checkout':
     case 'restore': {
       if (sub === 'restore' && has(/^(-S|--staged)$/) && !has(/^(-W|--worktree)$/)) return undefined
@@ -101,34 +102,14 @@ export function gitBlock(args: string[]): Hit | undefined {
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
 const headOf = (w: string | undefined) => (w ?? '').replace(/\\/g, '/').replace(/^.*\//, '').toLowerCase().replace(/\.(exe|cmd|bat)$/, '')
 
-// Command substitutions left inside quoted words: "$(...)" and `...`.
-function substitutions(w: string): string[] {
-  const out: string[] = []
-  for (let i = 0; i < w.length; i++) {
-    if (w[i] === '$' && w[i + 1] === '(') {
-      let d = 1
-      let j = i + 2
-      for (; j < w.length && d; j++) d += w[j] === '(' ? 1 : w[j] === ')' ? -1 : 0
-      out.push(w.slice(i + 2, d ? j : j - 1))
-      i = j - 1
-    } else if (w[i] === '`') {
-      const j = w.indexOf('`', i + 1)
-      out.push(w.slice(i + 1, j < 0 ? w.length : j))
-      i = j < 0 ? w.length : j
-    }
-  }
-  return out
-}
-
 /** Every simple command a Bash line runs, wrappers off; the first non-undefined answer of `fn` ends the walk. */
 export function eachCommand<T>(command: string, fn: (w: string[]) => T | undefined, depth = 0): T | undefined {
-  if (depth > 3) return undefined
+  if (depth > 10) return undefined
   for (const s of parse(command)) {
-    for (const word of s.words)
-      for (const inner of substitutions(word)) {
-        const r = eachCommand(inner, fn, depth + 1)
-        if (r !== undefined) return r
-      }
+    for (const inner of s.subs) {
+      const r = eachCommand(inner, fn, depth + 1)
+      if (r !== undefined) return r
+    }
     const w = unwrap(s.words)
     const head = headOf(w[0])
     let inner: string | undefined

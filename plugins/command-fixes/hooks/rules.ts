@@ -22,6 +22,8 @@ export type Facts = {
   hasTailscaleApp: boolean
   /** $HOME, to inline a `~/...` value as the assignment expanded it. */
   home?: string
+  /** Names that are already environment variables: every program a command runs reads them. Unset: not probed. */
+  exported?: ReadonlySet<string>
   /** The Mac app a bare `open <page>` goes to, from the macOpenApp option; unset turns that rewrite off. */
   macOpenApp?: string
 }
@@ -49,6 +51,13 @@ export type Word = {
 const OPERATOR_CHARS = new Set([';', '&', '|', '(', ')', '<', '>'])
 const KEEP_COMMAND_POSITION = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{', '}'])
 
+/** From just inside a `$'`, the index just past its closing quote; a backslash escapes there. */
+const skipAnsi = (s: string, i: number): number => {
+  let j = i
+  while (j < s.length && s[j] !== "'") j += s[j] === '\\' ? 2 : 1
+  return j + 1
+}
+
 /** Index just past the `)`/`}`/backtick closing the span opened at `i`. */
 const skipSpan = (s: string, i: number, open: string, close: string): number => {
   let depth = 1
@@ -57,6 +66,10 @@ const skipSpan = (s: string, i: number, open: string, close: string): number => 
     const c = s[j]
     if (c === '\\') {
       j += 2
+      continue
+    }
+    if (c === '$' && s[j + 1] === "'" && open !== '`') {
+      j = skipAnsi(s, j + 2)
       continue
     }
     if (c === "'" && open !== '`') {
@@ -190,6 +203,11 @@ export const lex = (s: string): { words: Word[]; complete: boolean } => {
       }
       if (d === '$') {
         hasExpansion = true
+        if (s[i + 1] === "'") {
+          isQuoted = true
+          i = skipAnsi(s, i + 2)
+          continue
+        }
         if (s[i + 1] === '(') {
           i = skipSpan(s, i + 2, '(', ')')
           continue
@@ -412,10 +430,50 @@ export const RULES: Rule[] = [
  * they hold.
  */
 const DESTRUCTIVE =
-  /(^|[^A-Za-z0-9_.-])(rm|rmdir|unlink|shred|truncate|dd|mkfs[.\w]*|kill|pkill|killall|reboot|shutdown|launchctl|diskutil|chmod|chown|sudo|mv)(?![A-Za-z0-9_.-])|\bgit\s+(-C\s+\S+\s+)?(push|reset|clean|rebase|filter-branch|filter-repo|update-ref|branch\s+-[dD]|checkout\s+(--|-f)|restore|stash\s+(drop|clear)|gc|prune|rm)\b|\s-delete\b|--force\b|>\s*\/dev\/(?!null)/
+  /(^|[^A-Za-z0-9_.-])(rm|rmdir|unlink|shred|truncate|dd|mkfs[.\w]*|kill|pkill|killall|reboot|shutdown|launchctl|diskutil|chmod|chown|sudo|mv)(?![A-Za-z0-9_.-])|\bgit(?:\.exe)?\s+(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+(?:"[^"]*"|'[^']*'|[^\s"'])+\s+|-(?!(?:C|c|-git-dir|-work-tree|-namespace)\s)\S+\s+)*(push|reset|clean|rebase|filter-branch|filter-repo|update-ref|branch\s+-[dD]|checkout\s+(--|-f)|restore|stash\s+(drop|clear)|gc|prune|rm)\b|\s-delete\b|--force\b|>\s*\/dev\/(?!null)/
 
-export const isDestructive = (command: string) => DESTRUCTIVE.test(command)
+// The same acts as a subcommand of any tool: `docker push`, `gh repo delete`, `kubectl delete pod`.
+const DESTRUCTIVE_COMMAND = /^(?:taskkill|tskill|remove-item|stop-process|del|erase|rd|rimraf)(?:\.exe)?$/
+const DESTRUCTIVE_ARG =
+  /^(?:push|delete|del|destroy|drop|erase|kill|prune|purge|remove|rimraf|rmi|terminate|uninstall)$|^(?:delete|destroy|kill|purge|remove|terminate)-[a-z-]+$|^--(?:delete|kill|prune|purge|remove)/
+// Commands that only read or print their arguments, and words that open a list: `grep delete f` deletes nothing.
+const PLAIN_ARGS = new Set(
+  ('echo printf grep egrep fgrep rg ag cat head tail sed awk gawk jq sort uniq wc ls find fd tree diff cmp test [ [[ cd which type file stat '
+    + 'basename dirname cut tr less more man mkdir touch cp for foreach select case').split(' '),
+)
+const GIT_PLAIN_ARGS = new Set(['add', 'blame', 'commit', 'diff', 'grep', 'log', 'show', 'status'])
+const RUNS_TEXT = /^(?:sh|bash|zsh|dash|eval|ssh|cmd|powershell|pwsh)(?:\.exe)?$/
 
+const hasDestructiveCall = (command: string, depth = 0): boolean => {
+  if (depth > 4) return true
+  let name = ''
+  let isPlain = false
+  for (const w of lex(command).words) {
+    // Commands inside $( ) and backticks.
+    for (let i = 0; i < w.raw.length; i++) {
+      const isTick = w.raw[i] === '`'
+      if (!isTick && !w.raw.startsWith('$(', i)) continue
+      const from = i + (isTick ? 1 : 2)
+      i = skipSpan(w.raw, from, isTick ? '`' : '(', isTick ? '`' : ')') - 1
+      if (hasDestructiveCall(w.raw.slice(from, i), depth + 1)) return true
+    }
+    const text = w.raw.replace(/^(['"])(.*)\1$/s, '$2')
+    const word = text.toLowerCase()
+    if (w.isCommand) {
+      name = word.split('/').pop()!
+      isPlain = KEEP_COMMAND_POSITION.has(name) || PLAIN_ARGS.has(name)
+      if (DESTRUCTIVE_COMMAND.test(name)) return true
+      continue
+    }
+    if (isPlain || w.isAssignment || w.isRedirectTarget) continue
+    if (name === 'git' && GIT_PLAIN_ARGS.has(word)) isPlain = true
+    else if (DESTRUCTIVE_ARG.test(word)) return true
+    else if (w.isQuoted && RUNS_TEXT.test(name) && hasDestructiveCall(text, depth + 1)) return true
+  }
+  return false
+}
+
+export const isDestructive = (command: string) => DESTRUCTIVE.test(command) || hasDestructiveCall(command)
 
 // ---- setup inlining: `S=/x; mkdir -p $S/a`, `for u in a b; do curl $u; done`
 //
@@ -446,6 +504,10 @@ const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
         continue
       }
     } else {
+      if (c === '$' && s[i + 1] === "'") {
+        i = skipAnsi(s, i + 2)
+        continue
+      }
       if (c === "'") {
         const k = s.indexOf("'", i + 1)
         i = k < 0 ? s.length : k + 1
@@ -487,20 +549,22 @@ const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
         continue
       }
       if (s[i + 1] === '{') {
-        const k = s.indexOf('}', i + 2)
-        if (k < 0) return { refs, complete: false }
+        const k = skipSpan(s, i + 2, '{', '}') - 1
+        if (s[k] !== '}') return { refs, complete: false }
         const inner = s.slice(i + 2, k)
         const plain = /^[A-Za-z_][A-Za-z0-9_]*$/.test(inner)
         refs.push({ name: /^[#!]?([A-Za-z_][A-Za-z0-9_]*)/.exec(inner)?.[1], start: i, end: k + 1, dq: ctx === 'dq', plain })
+        // Names used inside it (`${OUT:-$D}`) are uses too, never plain ones.
+        for (const n of inner.matchAll(/\$\{?[#!=~^+]*([A-Za-z_][A-Za-z0-9_]*)/g)) refs.push({ name: n[1], start: i, end: k + 1, dq: ctx === 'dq', plain: false })
         i = k + 1
         continue
       }
-      const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(s.slice(i + 1))
+      const m = /^([#=~^+]*)([A-Za-z_][A-Za-z0-9_]*)/.exec(s.slice(i + 1))
       if (m) {
         const end = i + 1 + m[0].length
-        // zsh reads $S[1] as a subscript and $S:h as a modifier: not a plain use.
-        const plain = !/^(\[|:[A-Za-z])/.test(s.slice(end))
-        refs.push({ name: m[0], start: i, end, dq: ctx === 'dq', plain })
+        // zsh reads $S[1] as a subscript, $S:h as a modifier and $#S as a length: not a plain use.
+        const plain = m[1] === '' && !/^(\[|:[A-Za-z])/.test(s.slice(end))
+        refs.push({ name: m[2], start: i, end, dq: ctx === 'dq', plain })
         i = end
         continue
       }
@@ -510,12 +574,16 @@ const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
   return { refs, complete: stack.length === 1 }
 }
 
+/** Is `name` used anywhere in the text, as $NAME, ${NAME...} or ${#NAME}? */
+const usesName = (text: string, name: string): boolean => new RegExp(`\\$\\{?[#!=~^+]*${name}\\b`).test(text)
+
 const SAFE_BARE = /^[A-Za-z0-9_.\/:@%+,=-]+$/
 
 /** The text that stands in for one use of a value, or undefined when no exact form exists. */
-const inlineText = (value: string, dq: boolean): string | undefined => {
+const inlineText = (value: string, dq: boolean, isZsh: boolean): string | undefined => {
   if (dq) return /["$`\\!]/.test(value) ? undefined : value
   if (value === '' || /\s/.test(value)) return undefined // word splitting differs between bash and zsh
+  if (!isZsh && /[*?[]|[+@!]\(/.test(value)) return undefined // bash expands a glob held in $P; zsh does not
   if (SAFE_BARE.test(value) && !value.startsWith('=')) return value
   return value.includes("'") ? undefined : `'${value}'`
 }
@@ -534,18 +602,20 @@ const plainValue = (raw: string, home: string | undefined): { name: string; valu
 }
 
 /** The text with every plain use of `name` replaced by `value`; undefined when one cannot be. */
-const substitute = (text: string, name: string, value: string): string | undefined => {
+const substitute = (text: string, name: string, value: string, isZsh: boolean): string | undefined => {
   const { refs, complete } = scanRefs(text)
-  if (!complete && new RegExp(`\\$\\{?${name}\\b`).test(text.slice(refs.length ? refs[refs.length - 1]!.end : 0))) return undefined
+  if (!complete && usesName(text.slice(refs.length ? refs[refs.length - 1]!.end : 0), name)) return undefined
   let out = ''
   let at = 0
   for (const r of refs) {
     if (r.name === undefined && !r.plain) return undefined // ${(P)v} and the like: could name anything
     if (r.name !== name) continue
     if (!r.plain) return undefined
-    const t = inlineText(value, r.dq)
+    const t = inlineText(value, r.dq, isZsh)
     if (t === undefined) return undefined
     out += text.slice(at, r.start) + t
+    // `echo $N>f` with N=1 would read `echo 1>f`: a file descriptor.
+    if (/(^|[\s;&|()<>])\d+$/.test(out.slice(-40)) && /^\d*[<>]/.test(text.slice(r.end))) return undefined
     at = r.end
   }
   return out + text.slice(at)
@@ -554,6 +624,22 @@ const substitute = (text: string, name: string, value: string): string | undefin
 /** `name` used as a bare word (export S, unset S, read S, for S in): its value may change. */
 const namedBare = (text: string, name: string): boolean =>
   new RegExp(`(^|[^A-Za-z0-9_$\\-./{])${name}(?![A-Za-z0-9_])`).test(text)
+
+// Variables the shell itself reads, or that programs read when they are set.
+const SHELL_OWNED = new RegExp(
+  '^(?:_|HOME|PATH|IFS|SECONDS|S?RANDOM|LINENO|PWD|OLDPWD|CDPATH|FPATH|SHELL|SHELLOPTS|SHLVL|TERM|USER|USERNAME|LOGNAME|TMP|TEMP|TMPDIR|TMPPREFIX|TZ'
+  + '|LANG|LANGUAGE|LC_[A-Z]+|PS[0-9]|PROMPT_[A-Z]+|BASH[0-9A-Z_]*|ZSH[0-9A-Z_]*|ZLE[0-9A-Z_]*|ZDOTDIR|HIST(?:CMD|CONTROL|FILE|FILESIZE|IGNORE|SIZE|TIMEFORMAT)|COMP_[A-Z]+|COMPREPLY|COPROC|EPOCH[A-Z]+'
+  + '|OPT(?:ARG|ERR|IND)|REPLY|MAPFILE|FUNCNAME|FUNCNEST|GROUPS|E?UID|E?GID|PPID|DIRSTACK|PIPESTATUS|GLOBIGNORE|EXECIGNORE|FIGNORE|IGNOREEOF|INPUTRC|CHILD_MAX'
+  + '|MAIL|MAILCHECK|MAILPATH|COLUMNS|LINES|TIMEFORMAT|TMOUT|POSIXLY_CORRECT|HOST(?:NAME|FILE|TYPE)|OSTYPE|MACHTYPE|READLINE_[A-Z]+)$',
+)
+// zsh ties or reserves these too (path is PATH).
+const ZSH_OWNED = /^(?:HOST|R?PROMPT[0-9]?|RPS[0-9]|SAVEHIST|TIMEFMT|WORDCHARS|NULLCMD|READNULLCMD|KEYTIMEOUT|STTY|ARGC|MATCH|MBEGIN|MEND|path|cdpath|fpath|manpath|mailpath|module_path|fignore|prompt|psvar|watch|status|pipestatus|argv|signals|match|mbegin|mend|options|commands|functions|aliases|parameters|history|dirstack)$/
+/** Can the variable be dropped: nothing but the $NAME uses in the command reads it? */
+const isPrivate = (name: string, facts: Facts): boolean =>
+  !SHELL_OWNED.test(name) && !(facts.isZsh && ZSH_OWNED.test(name)) && !facts.exported?.has(name)
+/** Commands that read or export the shell's variables without writing $NAME: `source x.sh`, `eval`, `set -a`. */
+const READS_VARIABLES =
+  /(?:^|[;&|(){}`\n!]|\b(?:then|do|else|elif|if|while|until|time|command|builtin))[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*\\?(?:source|\.|eval|trap|set|setopt|declare|typeset)(?=[\s;&|)]|$)/
 
 const OPENERS = new Set(['for', 'while', 'until', 'if', 'case', 'select', 'function', '{', 'do', 'then', 'else', 'elif', 'coproc', 'repeat', 'foreach'])
 
@@ -570,18 +656,28 @@ const atTopLevel = (words: Word[], command: string, k: number): boolean => {
   return k === 0 || !/[({]/.test(command.slice(words[k - 1]!.end, words[k]!.start))
 }
 
+/** The offset where the && chain holding word k ends: at the next `;`, newline, `||` or `&`. A pipe goes on. */
+const chainEnd = (words: Word[], command: string, k: number): number => {
+  for (let j = k + 1; j <= words.length; j++) {
+    const from = words[j - 1]!.end
+    const gap = command.slice(from, words[j]?.start ?? command.length).replace(/\\\n/g, ' ')
+    if (gap.includes('||') || /[;&\n]/.test(gap.replace(/(?:&&|\|&?)\s*|&>|[<>]&/g, ''))) return from
+  }
+  return command.length
+}
+
 export type SetupResult = { command: string; changes: Change[] }
 
 /** One standalone `NAME=value` statement, inlined into its uses and removed. */
-const inlineOneAssignment = (command: string, home: string | undefined): SetupResult | undefined => {
+const inlineOneAssignment = (command: string, facts: Facts): SetupResult | undefined => {
   const { words } = lex(command)
   for (let k = 0; k < words.length; k++) {
     const w = words[k]!
     if (!w.isAssignment) continue
     const seg = words.filter(x => x.segment === w.segment)
     if (seg[0] !== w || seg.length !== 1) continue // NAME=x cmd, or several: a prefix, not a statement
-    const a = plainValue(w.raw, home)
-    if (!a) continue
+    const a = plainValue(w.raw, facts.home)
+    if (!a || !isPrivate(a.name, facts)) continue
     if (!atTopLevel(words, command, k)) continue
     const prevEnd = k > 0 ? words[k - 1]!.end : 0
     const before = opBetween(command, prevEnd, w.start)
@@ -589,19 +685,16 @@ const inlineOneAssignment = (command: string, home: string | undefined): SetupRe
     if (!nextWord) continue // the last statement: its exit status would change
     const after = opBetween(command, w.end, nextWord.start)
     if (!['', ';', '\n', '&&', ';\n', '\n\n'].includes(before) || !['&&', ';', '\n', ';\n', '\n\n'].includes(after)) continue
+    // `test && S=x && b $S; c $S`: when the test fails, c runs with S unset, so the value is not written in.
+    if (before === '&&' && usesName(command.slice(chainEnd(words, command, k)), a.name)) continue
     const rest = command.slice(w.end)
     if (namedBare(command.slice(0, w.start), a.name) || namedBare(rest, a.name)) continue
-    if (new RegExp(`\\$\\{?${a.name}\\b`).test(command.slice(0, w.start))) continue // used before it is set
-    const replaced = substitute(rest, a.name, a.value)
+    if (usesName(command.slice(0, w.start), a.name)) continue // used before it is set
+    const replaced = substitute(rest, a.name, a.value, facts.isZsh)
     if (replaced === undefined) continue
-    // Remove the statement so the rest keeps its meaning: `p && S=x; b` drops `&& S=x`.
+    if (replaced === rest) continue // no visible use: something else may read it
     const afterSep = /^[ \t]*(&&|;|\n)[ \t]*/.exec(rest)![0].length
-    let out: string
-    if (after.startsWith('&&') || before === '' || before === ';' || before.endsWith('\n')) {
-      out = command.slice(0, w.start) + replaced.slice(afterSep)
-    } else {
-      out = command.slice(0, prevEnd) + replaced
-    }
+    const out = command.slice(0, w.start) + replaced.slice(afterSep)
     return { command: out, changes: [{ rule: 'inline-shell-var', before: `$${a.name}`, after: a.value }] }
   }
   return undefined
@@ -615,15 +708,15 @@ const itemValue = (w: Word): string | undefined => {
 }
 
 /** `for v in a b; do body; done` as `body[a]; body[b]`, when that is exact. */
-const unrollOneLoop = (command: string): SetupResult | undefined => {
+const unrollOneLoop = (command: string, facts: Facts): SetupResult | undefined => {
   const { words, complete } = lex(command)
   for (let k = 0; k < words.length; k++) {
     const f = words[k]!
     if (!f.isCommand || f.raw !== 'for' || !atTopLevel(words, command, k)) continue
     const before = opBetween(command, k > 0 ? words[k - 1]!.end : 0, f.start)
-    if (!['', ';', '\n', ';\n', '\n\n'].includes(before)) continue
+    if (!['', ';', '\n', ';\n', '\n\n'].includes(before) || (before === '' && k > 0)) continue // `time for`, `! for`: about the whole loop
     const name = words[k + 1]
-    if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name.raw) || words[k + 2]?.raw !== 'in') continue
+    if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name.raw) || words[k + 2]?.raw !== 'in' || !isPrivate(name.raw, facts)) continue
     const items = words.slice(k + 3).filter(x => x.segment === f.segment)
     const doW = words[k + 3 + items.length]
     if (!doW || !doW.isCommand || doW.raw !== 'do' || items.length === 0 || items.length > 20) continue
@@ -646,9 +739,10 @@ const unrollOneLoop = (command: string): SetupResult | undefined => {
     const after = tailWord ? opBetween(command, doneW.end, tailWord.start) : opBetween(command, doneW.end, command.length)
     if (!['', ';', '\n', ';\n', '\n\n'].includes(after) || (!tailWord && !complete)) continue
     const body = command.slice(doW.end, doneW.start).trim().replace(/;\s*$/, '').trim()
+    if (body.endsWith('&')) continue // a background job: `a &; b` is no command
     if (body === '' || /(^|\s)#/.test(body) || !scanRefs(body).complete) continue
-    if (namedBare(body, name.raw) || new RegExp(`\\$\\{?${name.raw}\\b`).test(command.slice(doneW.end))) continue
-    const runs = values.map(v => substitute(body, name.raw, v!))
+    if (namedBare(body, name.raw) || usesName(command.slice(doneW.end), name.raw)) continue
+    const runs = values.map(v => substitute(body, name.raw, v!, facts.isZsh))
     if (runs.some(r => r === undefined)) continue
     const unrolled = runs.join('; ')
     const out = command.slice(0, f.start) + unrolled + command.slice(doneW.end)
@@ -666,11 +760,12 @@ export const SETUP_RULES: ReadonlySet<string> = new Set(['inline-shell-var', 'un
 
 /** Inline standalone assignments and unroll simple for loops, until nothing more applies. `setup` names the ones to run. */
 export const inlineSetup = (command: string, facts: Facts, setup: ReadonlySet<string> = SETUP_RULES): SetupResult => {
+  if (/\bIFS\b/.test(command) || READS_VARIABLES.test(command)) return { command, changes: [] } // IFS changes how every $VAR splits
   let out = command
   const changes: Change[] = []
   for (let n = 0; n < 12; n++) {
-    const r = (setup.has('inline-shell-var') ? inlineOneAssignment(out, facts.home) : undefined)
-      ?? (setup.has('unroll-for-loop') ? unrollOneLoop(out) : undefined)
+    const r = (setup.has('inline-shell-var') ? inlineOneAssignment(out, facts) : undefined)
+      ?? (setup.has('unroll-for-loop') ? unrollOneLoop(out, facts) : undefined)
     if (!r) break
     out = r.command
     changes.push(...r.changes)
@@ -686,7 +781,7 @@ export const setupWarning = (command: string): string | undefined => {
   const head = /^\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?(\S+)/.exec(command)?.[1] ?? ''
   const tag = '[setup-prefix]'
   if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(head)) {
-    return `command-fixes: this command opens with the assignment \`${head.slice(0, 60)}\` and was not rewritten (its value is not plain, it changes later, or a delete, push or kill is in the command). No allow rule matches past a one-off variable, so write the value out in each command next time ${tag}`
+    return `command-fixes: this command opens with the assignment \`${head.slice(0, 60)}\` and was not rewritten (its value is not plain, it is set only when a step before it succeeds, it changes later, the shell or a program may read it, or a delete, push or kill is in the command). No allow rule matches past a one-off variable, so write the value out in each command next time ${tag}`
   }
   if (head === 'export') {
     return `command-fixes: \`export\` changes the environment of every later step, so it is not inlined. No allow rule matches it; next time call the tool by its full path (for example ~/.local/.../bin/pnpm) instead of exporting PATH ${tag}`
@@ -711,6 +806,7 @@ export const fixCommand = (command: string, facts: Facts, rules: readonly Rule[]
   if (isDestructive(command)) return { command, changes: [] }
   const setup = setupRules.size ? inlineSetup(command, facts, setupRules) : { command, changes: [] }
   if (setup.changes.length) {
+    if (isDestructive(setup.command)) return { command, changes: [] } // `A=push; docker $A x`
     const rest = fixCommand(setup.command, facts, rules, new Set())
     return { command: rest.command, changes: [...setup.changes, ...rest.changes] }
   }

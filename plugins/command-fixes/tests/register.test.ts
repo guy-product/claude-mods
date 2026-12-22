@@ -138,6 +138,7 @@ test('parseProbe reads the markers', () => {
     isBsdSed: true,
     hasTailscaleCli: false,
     hasTailscaleApp: true,
+    exported: new Set(),
   })
   expect(parseProbe('CF_OS=MINGW64_NT-10.0\n', '/usr/bin/bash').isWindows).toBe(true)
   expect(parseProbe('CF_OS=MSYS_NT-10.0\n', '/usr/bin/bash').isWindows).toBe(true)
