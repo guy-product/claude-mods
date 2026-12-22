@@ -621,9 +621,13 @@ const substitute = (text: string, name: string, value: string, isZsh: boolean): 
   return out + text.slice(at)
 }
 
-/** `name` used as a bare word (export S, unset S, read S, for S in): its value may change. */
+/** Text the shell does arithmetic on, where `10-N` and `100/N` read N with no $: $(( )), (( )), $[ ], let, [[ ]], a[N], ${s:N}. */
+const ARITHMETIC = /\(\(|\$\[|\blet\b|\[\[|[A-Za-z0-9_]\[|\$\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?:[^-=+?]/
+
+/** `name` used as a bare word (export S, unset S, read S, for S in, $((S))): its value may change or be read. */
 const namedBare = (text: string, name: string): boolean =>
   new RegExp(`(^|[^A-Za-z0-9_$\\-./{])${name}(?![A-Za-z0-9_])`).test(text)
+  || (ARITHMETIC.test(text) && new RegExp(`[-./]${name}(?![A-Za-z0-9_])`).test(text))
 
 // Variables the shell itself reads, or that programs read when they are set.
 const SHELL_OWNED = new RegExp(
@@ -746,7 +750,9 @@ const unrollOneLoop = (command: string, facts: Facts): SetupResult | undefined =
     const body = command.slice(doW.end, doneW.start).trim().replace(/;\s*$/, '').trim()
     if (body.endsWith('&')) continue // a background job: `a &; b` is no command
     if (body === '' || /(^|\s)#/.test(body) || !scanRefs(body).complete) continue
-    if (namedBare(body, name.raw) || usesName(command.slice(doneW.end), name.raw)) continue
+    // The loop leaves its last item in the variable: a later step that reads it, also as $((5-i)), needs the loop.
+    const later = command.slice(doneW.end)
+    if (namedBare(body, name.raw) || usesName(later, name.raw) || namedBare(later, name.raw)) continue
     const runs = values.map(v => substitute(body, name.raw, v!, facts.isZsh))
     if (runs.some(r => r === undefined)) continue
     const unrolled = runs.join('; ')

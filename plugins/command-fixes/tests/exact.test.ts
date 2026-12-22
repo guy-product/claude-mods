@@ -61,6 +61,36 @@ test('a variable set in a background job stays when it is used after the &; one 
   expect(fix('S=x && b $S &>f; c $S')).toBe('b x &>f; c x')
 })
 
+test('a loop whose variable is read after it, with or without a $, stays', () => {
+  // Each one printed something else in bash when the loop was written out: the first gave 5, not 2.
+  const loop = 'for i in 1 2 3; do echo "item $i"; done'
+  for (const later of [
+    'echo $((5-i))', 'echo $((10/i))', 'echo "$((5-i)) left"', 'let x=5-i; echo $x', 'echo $[5-i]', 'echo "${s:4-i}"', 'echo "${s:0:i}"', 'echo "${a[4-i]}"',
+    '[[ 5-i -eq 2 ]] && echo two', '[ -v i ] && echo set', 'export i; printenv i', 'echo $(echo $((5-i)))', 'n=i; echo ${!n}',
+    'while ((i<5)); do ((i++)); done', 'for k in 3 4; do echo $((k-i)); done',
+  ]) {
+    same(`${loop}; ${later}`)
+    same(`${loop}\n${later}`)
+  }
+  // Controls: nothing reads it, so the loop is written out.
+  const out = 'echo "item 1"; echo "item 2"; echo "item 3"'
+  for (const later of ['echo done', 'echo $((1+2))', 'ls -i .', 'echo a-i.txt']) expect(fix(`${loop}; ${later}`)).toBe(`${out}; ${later}`)
+})
+
+test('a variable that arithmetic reads without a $ keeps its assignment and its loop', () => {
+  same('N=3; echo $N $((10-N))')
+  same('N=3; echo $N; echo $((100/N))')
+  same('N=3; echo $N; let x=10-N; echo $x')
+  same('N=3; echo $N; [[ 10-N -eq 7 ]] && echo seven')
+  same('N=3; echo $N; echo $[10-N]')
+  same('N=2; echo $N; echo "${a[3-N]}"')
+  same('N=3; echo $N "${s:5-N}"')
+  same('for i in 1 2; do echo $i "${s:5-i}"; done')
+  same('for i in 1 2; do echo $i; [[ 3-i -eq 1 ]] && echo y; done')
+  expect(fix('N=3; echo $N $((1+2))')).toBe('echo 3 $((1+2))')
+  expect(fix('N=/tmp; echo $N; echo x-N')).toBe('echo /tmp; echo x-N')
+})
+
 test('a glob held in a variable or an item stays in bash, which expands it', () => {
   same("P='*.md'; wc -l $P")
   same('F=src/*.ts; wc -l $F')
