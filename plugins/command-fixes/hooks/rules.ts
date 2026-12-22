@@ -456,19 +456,29 @@ const PLAIN_ARGS = new Set(
 const GIT_PLAIN_ARGS = new Set(['add', 'blame', 'commit', 'diff', 'grep', 'log', 'show', 'status'])
 const RUNS_TEXT = /^(?:sh|bash|zsh|dash|eval|ssh|cmd|powershell|pwsh)(?:\.exe)?$/
 
+/** The commands inside $( ) and backticks in a word; `skipEscaped` leaves out an escaped backtick or $, which is plain text at this level. */
+const innerCommands = (raw: string, skipEscaped = false): string[] => {
+  const found: string[] = []
+  for (let i = 0; i < raw.length; i++) {
+    if (skipEscaped && raw[i] === '\\') {
+      i += 1
+      continue
+    }
+    const isTick = raw[i] === '`'
+    if (!isTick && !raw.startsWith('$(', i)) continue
+    const from = i + (isTick ? 1 : 2)
+    i = skipSpan(raw, from, isTick ? '`' : '(', isTick ? '`' : ')') - 1
+    found.push(raw.slice(from, i))
+  }
+  return found
+}
+
 const hasDestructiveCall = (command: string, depth = 0): boolean => {
   if (depth > 4) return true
   let name = ''
   let isPlain = false
   for (const w of lex(command).words) {
-    // Commands inside $( ) and backticks.
-    for (let i = 0; i < w.raw.length; i++) {
-      const isTick = w.raw[i] === '`'
-      if (!isTick && !w.raw.startsWith('$(', i)) continue
-      const from = i + (isTick ? 1 : 2)
-      i = skipSpan(w.raw, from, isTick ? '`' : '(', isTick ? '`' : ')') - 1
-      if (hasDestructiveCall(w.raw.slice(from, i), depth + 1)) return true
-    }
+    if (innerCommands(w.raw).some(c => hasDestructiveCall(c, depth + 1))) return true
     const text = w.raw.replace(/^(['"])(.*)\1$/s, '$2')
     const word = text.toLowerCase()
     if (w.isCommand) {
@@ -497,9 +507,13 @@ export const isDestructive = (command: string) => DESTRUCTIVE.test(command) || h
 
 type Ref = { name: string | undefined; start: number; end: number; dq: boolean; plain: boolean }
 
-/** Every $NAME and ${...} outside single quotes, with whether it sits in double quotes. Stops at a heredoc. */
-const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
+/** The text between two backticks, and whether they sit in double quotes. */
+type Tick = { start: number; end: number; dq: boolean }
+
+/** Every $NAME and ${...} outside single quotes, with whether it sits in double quotes, and the outermost backticks. Stops at a heredoc. */
+const scanRefs = (s: string): { refs: Ref[]; ticks: Tick[]; complete: boolean } => {
   const refs: Ref[] = []
+  const ticks: Tick[] = []
   const stack: ('top' | 'dq' | 'cmd' | 'paren' | 'bt')[] = ['top']
   let i = 0
   while (i < s.length) {
@@ -539,7 +553,7 @@ const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
         i = k < 0 ? s.length : k
         continue
       }
-      if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') return { refs, complete: false }
+      if (c === '<' && s[i + 1] === '<' && s[i + 2] !== '<') return { refs, ticks, complete: false }
       if (c === '(') {
         stack.push('paren')
         i += 1
@@ -553,20 +567,23 @@ const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
     }
     if (c === '`') {
       if (ctx === 'bt') stack.pop()
-      else stack.push('bt')
+      else {
+        if (!stack.includes('bt')) ticks.push({ start: i + 1, end: skipSpan(s, i + 1, '`', '`') - 1, dq: ctx === 'dq' })
+        stack.push('bt')
+      }
       i += 1
       continue
     }
     if (c === '$') {
       if (s[i + 1] === '(') {
-        if (s[i + 2] === '(') return { refs, complete: false } // arithmetic names variables without $
+        if (s[i + 2] === '(') return { refs, ticks, complete: false } // arithmetic names variables without $
         stack.push('cmd')
         i += 2
         continue
       }
       if (s[i + 1] === '{') {
         const k = skipSpan(s, i + 2, '{', '}') - 1
-        if (s[k] !== '}') return { refs, complete: false }
+        if (s[k] !== '}') return { refs, ticks, complete: false }
         const inner = s.slice(i + 2, k)
         const plain = /^[A-Za-z_][A-Za-z0-9_]*$/.test(inner)
         refs.push({ name: /^[#!]?([A-Za-z_][A-Za-z0-9_]*)/.exec(inner)?.[1], start: i, end: k + 1, dq: ctx === 'dq', plain })
@@ -593,12 +610,30 @@ const scanRefs = (s: string): { refs: Ref[]; complete: boolean } => {
     }
     i += 1
   }
-  return { refs, complete: stack.length === 1 }
+  return { refs, ticks, complete: stack.length === 1 }
 }
 
-/** Is `name` used anywhere in the text, as $NAME, ${NAME...} or ${#NAME}? */
-const usesName = (text: string, name: string): boolean =>
-  new RegExp(`\\$\\{?[#!=~^+]*${name}\\b`).test(text.replace(/(\\[\s\S])|\$\$/g, (_, escaped?: string) => escaped ?? ' ')) // $$ is the process id
+/** The command the shell runs for the text between backticks: a backslash before $, \ or a backtick goes, and before " inside double quotes. */
+const unescapeTicks = (body: string, dq: boolean): string => body.replace(dq ? /\\([$`\\"])/g : /\\([$`\\])/g, '$1')
+
+/** Is `name` used anywhere in the text, as $NAME, ${NAME...} or ${#NAME}, escaped and quoted uses included? */
+const usesName = (text: string, name: string): boolean => {
+  const use = new RegExp(`\\$\\{?[#!=~^+]*${name}\\b`)
+  if (use.test(text.replace(/(\\[\s\S])|\$\$/g, (_, escaped?: string) => escaped ?? ' '))) return true // $$ is the process id
+  const inner = text.includes('`') ? unescapeTicks(text, false) : text
+  return inner !== text && usesName(inner, name)
+}
+
+/** Text that is run or expanded a second time: ${p@P}, compgen -W, mapfile -C. */
+const EXPANDS_TEXT = /@P\}|\bcompgen\b|\b(?:mapfile|readarray)\b[^;|&\n]*[ \t]-C/
+/** Does the text expand a quoted or escaped use of `name` again? The shell also expands a quoted subscript: unset 'a[$S]', let 'n=a[$S]'. */
+const expandsLater = (text: string, name: string): boolean => {
+  if (!usesName(text, name)) return false
+  const subscript = `[A-Za-z0-9_]\\[[^\\]\\n]*\\$\\{?${name}\\b`
+  return EXPANDS_TEXT.test(text)
+    || new RegExp(`\\b(?:let|unset|read)\\b[^;|&\\n]*${subscript}`).test(text)
+    || (/\[\[|\(\(|\$\[|\$\{!|(?:\[|\btest|\bprintf)[ \t]+-v\b/.test(text) && new RegExp(subscript).test(text))
+}
 
 const SAFE_BARE = /^[A-Za-z0-9_.\/:@%+,=-]+$/
 
@@ -626,7 +661,16 @@ const plainValue = (raw: string, home: string | undefined): { name: string; valu
 
 /** The text with every plain use of `name` replaced by `value`; undefined when one cannot be. */
 const substitute = (text: string, name: string, value: string, isZsh: boolean): string | undefined => {
-  const { refs, complete } = scanRefs(text)
+  const { refs, ticks, complete } = scanRefs(text)
+  // Backticks drop a level of backslashes before the inner command runs: the edit has to be right in that command too.
+  for (const t of ticks) {
+    const body = text.slice(t.start, t.end)
+    const inner = unescapeTicks(body, t.dq)
+    if (!usesName(body, name) && !usesName(inner, name)) continue
+    const written = substitute(body, name, value, isZsh)
+    if (written === undefined || (written !== body && value.includes('`'))) return undefined
+    if (unescapeTicks(written, t.dq) !== substitute(inner, name, value, isZsh)) return undefined
+  }
   if (!complete && usesName(text.slice(refs.length ? refs[refs.length - 1]!.end : 0), name)) return undefined
   let out = ''
   let at = 0
@@ -644,7 +688,8 @@ const substitute = (text: string, name: string, value: string, isZsh: boolean): 
     if (/(^|[\s;&|()<>])\d+$/.test(out.slice(-40)) && /^\d*[<>]/.test(text.slice(r.end))) return undefined
     at = r.end
   }
-  return out + text.slice(at)
+  out += text.slice(at)
+  return expandsLater(out, name) ? undefined : out
 }
 
 /** Text the shell does arithmetic on, where `10-N` and `100/N` read N with no $: $(( )), (( )), $[ ], let, [[ ]], a[N], ${s:N}. */
@@ -670,6 +715,21 @@ const isPrivate = (name: string, facts: Facts): boolean =>
 /** Commands that read or export the shell's variables without writing $NAME: `source x.sh`, `eval`, `set -a`. */
 const READS_VARIABLES =
   /(?:^|[;&|(){}`\n!]|\b(?:then|do|else|elif|if|while|until|time|command|builtin))[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*\\?(?:source|\.|eval|trap|set|setopt|declare|typeset)(?=[\s;&|)]|$)/
+
+const READER = /^(?:source|\.|eval|trap|set|setopt|declare|typeset)$/
+/** Is one of those run, also when quoted or after a prefix (`"eval"`, `2>f eval`, `A="a b" eval`, `command -p eval`), or is every variable exported? */
+const readsVariables = (command: string, depth = 0): boolean => {
+  if (READS_VARIABLES.test(command) || /\ballexport\b/.test(command)) return true
+  let isNext = false // the word after `command`, `builtin` or `time`, past its options
+  for (const w of lex(command).words) {
+    if (depth < 4 && innerCommands(w.raw, true).some(c => readsVariables(c, depth + 1))) return true
+    if (w.isRedirectTarget || w.isAssignment || !(w.isCommand || isNext)) continue
+    const word = w.raw.replace(/["'\\]/g, '')
+    if (READER.test(word)) return true
+    isNext = /^(?:command|builtin|time)$/.test(word) || (isNext && word.startsWith('-'))
+  }
+  return false
+}
 
 const OPENERS = new Set(['for', 'while', 'until', 'if', 'case', 'select', 'function', '{', 'do', 'then', 'else', 'elif', 'coproc', 'repeat', 'foreach'])
 
@@ -851,6 +911,10 @@ const unrollOneLoop = (command: string, facts: Facts): SetupResult | undefined =
     // The loop leaves its last item in the variable: a later step that reads it, also as $((5-i)), needs the loop.
     const later = command.slice(doneW.end)
     if (namedBare(body, name.raw) || usesName(later, name.raw) || namedBare(later, name.raw)) continue
+    // Text set before the loop and expanded in it, or a name exported before it: the loop variable is read there.
+    const earlier = command.slice(0, f.start)
+    if (usesName(earlier, name.raw) && expandsLater(earlier + body, name.raw)) continue
+    if (new RegExp(`\\bexport\\b[^;&|\\n]*[ \\t"']${name.raw}(?=[\\s=;&|"']|$)`).test(earlier)) continue
     const runs = values.map(v => substitute(body, name.raw, v!, facts.isZsh))
     if (runs.some(r => r === undefined)) continue
     const unrolled = runs.join('; ')
@@ -869,7 +933,7 @@ export const SETUP_RULES: ReadonlySet<string> = new Set(['inline-shell-var', 'un
 
 /** Inline standalone assignments and unroll simple for loops, until nothing more applies. `setup` names the ones to run. */
 export const inlineSetup = (command: string, facts: Facts, setup: ReadonlySet<string> = SETUP_RULES): SetupResult => {
-  if (/\bIFS\b/.test(command) || READS_VARIABLES.test(command)) return { command, changes: [] } // IFS changes how every $VAR splits
+  if (/\bIFS\b/.test(command) || readsVariables(command)) return { command, changes: [] } // IFS changes how every $VAR splits
   let out = command
   const changes: Change[] = []
   for (let n = 0; n < 12; n++) {
@@ -879,6 +943,7 @@ export const inlineSetup = (command: string, facts: Facts, setup: ReadonlySet<st
     out = r.command
     changes.push(...r.changes)
   }
+  if (changes.length && readsVariables(out)) return { command, changes: [] } // `E=eval; $E "echo \$S"`
   return { command: out, changes }
 }
 

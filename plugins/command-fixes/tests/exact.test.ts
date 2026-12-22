@@ -279,6 +279,65 @@ test('`time for` and `! for` stay: they are about the whole loop', () => {
   expect(fix('for i in 1 2; do time sleep $i; done')).toBe('time sleep 1; time sleep 2')
 })
 
+test('backticks: an escaped use that the inner command reads keeps the assignment and the loop', () => {
+  same('S=x; echo $S `echo \\$S`')
+  same('S=x; echo $S `echo \\${S}`')
+  same('S=x; echo $S "`echo "\\$S"`"')
+  same('S=x; echo $S "`echo \\"\\$S\\"`"')
+  same('S=x; echo $S $(echo `echo \\$S`)')
+  same('S=x; echo $S `echo \\`echo \\\\\\$S\\``')
+  same('for i in 1 2; do echo $i `echo \\$i`; done')
+  same('for i in 1 2; do echo $i; done; echo `echo \\\\$$i`')
+  // The outer text shows a use; the inner command reads plain text, or the value in other quotes.
+  same('S=x; echo `echo \\\\$S`')
+  same('S=x; echo $S `echo \\\\$$S`')
+  same('S=x; echo $S `echo \\$S \\\\$S`')
+  same('S=x; echo $S `echo \\$$S`')
+  same('S="a;b"; echo "`echo \\"$S\\"`"')
+  same("S='a`b'; echo `echo $S`")
+  expect(fix('S=x; echo "`echo $S`" $S')).toBe('echo "`echo x`" x')
+  expect(fix("S=x; echo $S `echo '\\$S'`")).toBe("echo x `echo '\\$S'`")
+  expect(fix("S=x; echo $S `awk '{print \\$1}' f`")).toBe("echo x `awk '{print \\$1}' f`")
+  expect(fix('S=x; echo `echo \\`echo $S\\``')).toBe('echo `echo \\`echo x\\``')
+  expect(fix('S=x; echo `echo \\\\\\\\$S`')).toBe('echo `echo \\\\\\\\x`')
+  expect(fix("S=x; echo '`echo \\$S`' $S")).toBe("echo '`echo \\$S`' x")
+  expect(fix("S=x; echo '$S' \"\\$S\" \\$S $(echo \\$S) $S")).toBe("echo '$S' \"\\$S\" \\$S $(echo \\$S) x")
+})
+
+test('eval, trap and source keep every variable, however they are written', () => {
+  for (const run of ['"eval"', "'eval'", 'ev\\al', 'A="a b" eval', '2>/dev/null eval', '2> f eval', 'command -p eval', 'builtin -- eval', 'time -p eval']) {
+    same(`S=x; echo $S; ${run} "echo \\$S"`)
+    same(`for i in 1 2; do echo $i; ${run} "echo \\$i"; done`)
+  }
+  same("S=x; echo $S; 'trap' 'echo $S' EXIT")
+  same("S=x; echo $S $('eval' 'echo $S')")
+  // The word itself comes from a variable or a loop.
+  same('E=eval; S=x; $E "echo \\$S $S"')
+  same('S=x; for c in eval; do $c "echo \\$S $S"; done')
+  expect(fix('S=x; echo eval "\\$S" $S')).toBe('echo eval "\\$S" x')
+  expect(fix("S=x; python3 -c 'print(\"set\")' $S")).toBe("python3 -c 'print(\"set\")' x")
+  expect(fix('S=x; echo "in \\`a\\` (b)." $S')).toBe('echo "in \\`a\\` (b)." x')
+  expect(fix('E=eval; echo $E')).toBe('echo eval')
+})
+
+test('quoted text that is run or expanded later keeps the variable it names', () => {
+  same("export i; for i in 1 2; do bash -c 'echo $i' $i; done")
+  same("shopt -so allexport; S=x; echo $S; bash -c 'echo $S'")
+  same("S=1; echo $S; a=(5 6); unset 'a[$S]'")
+  same('S=1; echo $S; a=(5 6); unset "a[\\$S]"')
+  same("S=1; echo $S; a=(5 6); let 'n=a[$S]'")
+  same("S=1; echo $S; a=(5 6); printf -v 'a[$S]' z")
+  same("a[1]=6; n='a[$i]'; for i in 0 1; do echo $i ${!n}; done")
+  same("S=x; echo $S; p='$S'; echo \"${p@P}\"")
+  same("p='$i'; for i in 1 2; do echo $i \"${p@P}\"; done")
+  same("S=x; echo $S; compgen -W '$S'")
+  same("S=x; echo $S; mapfile -c 1 -C 'echo $S' a < f")
+  expect(fix("S=x; bash -c 'echo $S' $S")).toBe("bash -c 'echo $S' x")
+  expect(fix("S=x; echo 'a[$S]' $S")).toBe("echo 'a[$S]' x")
+  expect(fix("export A='C:\\\\i\\\\b'; for i in 1 2; do echo $i; done")).toBe("export A='C:\\\\i\\\\b'; echo 1; echo 2")
+  expect(fix('echo i; for i in 1 2; do echo $i; done')).toBe('echo i; echo 1; echo 2')
+})
+
 // ---- through the hook: the shell probe lists the exported names
 const world = (on: On, shell: string | undefined) => {
   resetFacts('linux')
