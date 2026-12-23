@@ -7,7 +7,7 @@ A title you set by hand is never changed, unless it is only a harness name such 
 ## Install
 
 ```bash
-claude plugin marketplace add guyproductmanagement-lab/claude-mods
+claude plugin marketplace add guy-product/claude-mods
 claude plugin install auto-title@claude-mods
 ```
 
@@ -42,7 +42,7 @@ All optional; set them as the Install section shows.
 
 ## Tests
 
-Run these from the root of a clone of this repo (`git clone https://github.com/guyproductmanagement-lab/claude-mods`):
+Run these from the root of a clone of this repo (`git clone https://github.com/guy-product/claude-mods`):
 
 ```bash
 claude plugin validate --strict plugins/auto-title

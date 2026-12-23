@@ -2,7 +2,7 @@
   "name": "claude-mods",
   "description": "Small standalone Claude Code mods. Each works on its own, with no setup beyond install.",
   "owner": {
-    "name": "guyproductmanagement-lab"
+    "name": "guy-product"
   },
   "plugins": [
     {

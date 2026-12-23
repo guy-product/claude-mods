@@ -13,7 +13,7 @@ What it adds over the `allow`, `ask` and `deny` lists in `settings.json`: its gi
 ## Install
 
 ```bash
-claude plugin marketplace add guyproductmanagement-lab/claude-mods
+claude plugin marketplace add guy-product/claude-mods
 claude plugin install locks@claude-mods
 ```
 

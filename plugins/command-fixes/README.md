@@ -7,7 +7,7 @@ It also writes out one-off variables and simple `for` loops, so your permission 
 ## Install
 
 ```bash
-claude plugin marketplace add guyproductmanagement-lab/claude-mods
+claude plugin marketplace add guy-product/claude-mods
 claude plugin install command-fixes@claude-mods
 ```
 
@@ -64,7 +64,7 @@ Set with `claude plugin configure command-fixes`.
 
 ## Test
 
-Run these from the root of a clone of this repo (`git clone https://github.com/guyproductmanagement-lab/claude-mods`):
+Run these from the root of a clone of this repo (`git clone https://github.com/guy-product/claude-mods`):
 
 ```bash
 claude plugin validate --strict plugins/command-fixes

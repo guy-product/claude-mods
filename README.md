@@ -5,7 +5,7 @@ Small standalone mods for Claude Code. Each one works on its own right after ins
 ## Install
 
 ```
-claude plugin marketplace add guyproductmanagement-lab/claude-mods
+claude plugin marketplace add guy-product/claude-mods
 claude plugin install <name>@claude-mods
 ```
 
