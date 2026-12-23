@@ -3,7 +3,7 @@
   "version": "0.1.4",
   "description": "A lock table in locks.json that asks or denies matching tool calls, hard blocks on destructive git commands, and an optional log of the permission prompts you see.",
   "author": {
-    "name": "guyproductmanagement-lab"
+    "name": "guy-product"
   },
   "license": "MIT",
   "keywords": ["permissions", "guard", "git", "safety", "hooks", "pretooluse"],

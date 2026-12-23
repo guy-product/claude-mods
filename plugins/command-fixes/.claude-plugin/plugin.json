@@ -3,7 +3,7 @@
   "version": "0.1.5",
   "description": "Rewrites known-bad Bash commands for zsh, macOS and Git Bash before they run, and writes out one-off variables and simple loops so allow rules match.",
   "author": {
-    "name": "guyproductmanagement-lab"
+    "name": "guy-product"
   },
   "license": "MIT",
   "keywords": [

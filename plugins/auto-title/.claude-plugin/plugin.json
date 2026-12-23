@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "description": "Names an untitled session from its first real prompt and renames it as the work moves on, never over a title set by hand.",
   "author": {
-    "name": "guyproductmanagement-lab"
+    "name": "guy-product"
   },
   "license": "MIT",
   "keywords": [
