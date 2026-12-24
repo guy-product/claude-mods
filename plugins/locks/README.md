@@ -72,7 +72,7 @@ When rows disagree, a deny wins; an ask still lets any other hook or settings ru
 | `gc-prune` | `git gc --prune=now` |
 | `prune` | `git prune` (not `--dry-run`) |
 | `stash-drop` | `git stash drop`, `git stash clear` |
-| `discard-all` | `git checkout` or `git restore` of the whole tree (`.`, `:/`, `*`) |
+| `discard-all` | `git checkout` or `git restore` of the whole tree (`.`, `:/`, `*`), and `git checkout -f`, `git switch -f` or `--discard-changes` |
 | `locks-file` | Write or Edit of a `.claude/locks.json` (asks, not denies) |
 
 Each denies by default, except `locks-file`, which asks. Programs that run the command given to them are opened up:
