@@ -370,3 +370,49 @@ test('Linux bash: zsh, Mac and Windows rules stay off; sed ranges and setup stil
 test('Linux scratchpad path gets the scratch-rm note', () => {
   expect(scratchRmWarning('rm -rf /tmp/claude-1000/-home-me-app/0a1b/scratchpad/run1')).toContain('mktemp -d "/tmp/claude-1000/-home-me-app/0a1b/scratchpad/run.XXXX"')
 })
+
+// ---- setup rewrites that would change what the command does
+test('setup: an assignment something reads without naming it stays', () => {
+  for (const c of [
+    'HOME=/tmp/fake; git config --global user.name x',
+    'PATH=/opt/a:/usr/bin; which node',
+    'PATH=/opt/a; echo $PATH; which node',
+    'NODE_ENV=production; npm run build',
+    'PORT=3000; echo $PORT; npm start',
+    'GIT_DIR=/x; git log; echo $GIT_DIR',
+    'IFS=,; read -r a b <<< "1,2"; echo $a',
+    'S=/x; source ./env.sh',
+    'S=/x; ls $S; . ./env.sh',
+    "DEMO=new; sh -c 'echo $DEMO'",
+    "for i in 1 2; do eval 'echo $i'; done",
+  ])
+    same(c, GITBASH)
+})
+test('setup: a glob value used unquoted stays in bash, is quoted in zsh', () => {
+  same('G=*.md; ls $G', GITBASH)
+  same('for f in "*.md"; do ls $f; done', GITBASH)
+  expect(fix('G=*.md; ls "$G"', GITBASH)).toBe('ls "*.md"')
+  expect(fix('G=*.md; ls $G')).toBe("ls '*.md'")
+})
+test('setup: a variable used inside another expansion keeps its assignment', () => {
+  same('D=main; echo ${B:-$D}', GITBASH)
+  same('for n in 1 2; do echo ${x#$n}; done', GITBASH)
+  same('D=main; echo ${B:-${D}}', GITBASH)
+  same('P=/tmp/x; for f in $P/1; do echo ${f#$P/}; done', GITBASH)
+})
+test('setup: a variable read by arithmetic keeps its assignment', () => {
+  same('N=3; echo $((10-N))', GITBASH)
+  same('N=3; echo $((100/N))', GITBASH)
+  same('N=3; let x=10-N; echo $x', GITBASH)
+  same('for i in 1 2; do echo $i; done; echo $((5-i))', GITBASH)
+  expect(fix('S=/a; ls $S; echo $((1+2))', GITBASH)).toBe('ls /a; echo $((1+2))')
+})
+test('setup: a number right before a redirect is quoted, so it is no file descriptor', () => {
+  expect(fix('N=2; echo $N>out.txt', GITBASH)).toBe("echo '2'>out.txt")
+  expect(fix('for i in 1 2; do echo $i>f$i.txt; done', GITBASH)).toBe("echo '1'>f1.txt; echo '2'>f2.txt")
+  expect(fix('N=2; echo $N > out.txt', GITBASH)).toBe('echo 2 > out.txt')
+})
+test('setup: a loop that runs its body in the background stays', () => {
+  same('for u in a b; do curl -s $u & done; wait', GITBASH)
+  expect(fix('for u in a b; do x $u && y; done', GITBASH)).toBe('x a && y; x b && y')
+})

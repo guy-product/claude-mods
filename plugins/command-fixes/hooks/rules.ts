@@ -447,10 +447,10 @@ const DESTRUCTIVE =
 // The same acts as a subcommand of any tool: `docker push`, `gh repo delete`, `kubectl delete pod`.
 const DESTRUCTIVE_COMMAND = /^(?:taskkill|tskill|remove-item|stop-process|del|erase|rd|rimraf)(?:\.exe)?$/
 const DESTRUCTIVE_ARG =
-  /^(?:push|delete|del|destroy|drop|erase|kill|prune|purge|remove|rimraf|rmi|terminate|uninstall)$|^(?:delete|destroy|kill|purge|remove|terminate)-[a-z-]+$|^--(?:delete|kill|prune|purge|remove)/
+  /^(?:push|delete|del|destroy|drop|erase|kill|prune|purge|remove|rimraf|rmi|terminate|uninstall)$|^(?:delete|destroy|kill|purge|remove|terminate)-[a-z-]+$|^(?:-x|--request=)delete$|^--(?:delete|kill|prune|purge|remove)/
 // Commands that only read or print their arguments, and words that open a list: `grep delete f` deletes nothing.
 const PLAIN_ARGS = new Set(
-  ('echo printf grep egrep fgrep rg ag cat head tail sed awk gawk jq sort uniq wc ls find fd tree diff cmp test [ [[ cd which type file stat '
+  ('echo printf grep egrep fgrep rg ag cat head tail sed awk gawk jq sort uniq wc ls tree diff cmp test [ [[ cd which type file stat '
     + 'basename dirname cut tr less more man mkdir touch cp for foreach select case').split(' '),
 )
 const GIT_PLAIN_ARGS = new Set(['add', 'blame', 'commit', 'diff', 'grep', 'log', 'show', 'status'])
@@ -585,10 +585,11 @@ const scanRefs = (s: string): { refs: Ref[]; ticks: Tick[]; complete: boolean } 
         const k = skipSpan(s, i + 2, '{', '}') - 1
         if (s[k] !== '}') return { refs, ticks, complete: false }
         const inner = s.slice(i + 2, k)
+        // ${x#$P} and ${x:-$P} use P too: a use that cannot be written out in place.
+        for (const m of inner.matchAll(/\$\{?[#!=~^+]*([A-Za-z_][A-Za-z0-9_]*)/g))
+          refs.push({ name: m[1], start: i + 2 + m.index, end: i + 2 + m.index + m[0].length, dq: ctx === 'dq', plain: false })
         const plain = /^[A-Za-z_][A-Za-z0-9_]*$/.test(inner)
         refs.push({ name: /^[#!]?([A-Za-z_][A-Za-z0-9_]*)/.exec(inner)?.[1], start: i, end: k + 1, dq: ctx === 'dq', plain })
-        // Names used inside it (`${OUT:-$D}`) are uses too, never plain ones.
-        for (const n of inner.matchAll(/\$\{?[#!=~^+]*([A-Za-z_][A-Za-z0-9_]*)/g)) refs.push({ name: n[1], start: i, end: k + 1, dq: ctx === 'dq', plain: false })
         if (/\$\{?[#!]?\?/.test(inner)) refs.push({ name: '?', start: i, end: k + 1, dq: ctx === 'dq', plain: false })
         i = k + 1
         continue
@@ -683,38 +684,39 @@ const substitute = (text: string, name: string, value: string, isZsh: boolean): 
     // `$A$S` with S=x would read `$Ax`: one longer name.
     const p = refs[n - 1]
     if (p?.end === r.start && p.name !== name && /^\$[A-Za-z_]/.test(text.slice(p.start, p.end)) && (isZsh ? /^[A-Za-z0-9_[:]/ : /^[A-Za-z0-9_[]/).test(t)) return undefined
-    out += text.slice(at, r.start) + t
-    // `echo $N>f` with N=1 would read `echo 1>f`: a file descriptor.
-    if (/(^|[\s;&|()<>])\d+$/.test(out.slice(-40)) && /^\d*[<>]/.test(text.slice(r.end))) return undefined
+    // `echo $N>f` with N=2: a bare 2> would redirect stderr, so the number is quoted.
+    const isFd = !r.dq && /^\d+$/.test(value) && /^\d*[<>]/.test(text.slice(r.end))
+    out += text.slice(at, r.start) + (isFd ? `'${t}'` : t)
     at = r.end
   }
   out += text.slice(at)
   return expandsLater(out, name) ? undefined : out
 }
 
-/** Text the shell does arithmetic on, where `10-N` and `100/N` read N with no $: $(( )), (( )), $[ ], let, [[ ]], a[N], ${s:N}. */
-const ARITHMETIC = /\(\(|\$\[|\blet\b|\[\[|[A-Za-z0-9_]\[|\$\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?:[^-=+?]/
-
-/** `name` used as a bare word (export S, unset S, read S, for S in, $((S))): its value may change or be read. */
+/** `name` used as a bare word (export S, unset S, read S, for S in, [ -v S ], [[ S -eq 3 ]]): its value may change or be read. */
 const namedBare = (text: string, name: string): boolean =>
-  new RegExp(`(^|[^A-Za-z0-9_$\\-./{])${name}(?![A-Za-z0-9_])`).test(text)
-  || (ARITHMETIC.test(text) && new RegExp(`[-./]${name}(?![A-Za-z0-9_])`).test(text))
+  new RegExp(`(^|[^A-Za-z0-9_$\\-./{])${name}(?![A-Za-z0-9_])`).test(text) || namedInArithmetic(text, name)
 
-// Variables the shell itself reads, or that programs read when they are set.
-const SHELL_OWNED = new RegExp(
-  '^(?:_|HOME|PATH|IFS|SECONDS|S?RANDOM|LINENO|PWD|OLDPWD|CDPATH|FPATH|SHELL|SHELLOPTS|SHLVL|TERM|USER|USERNAME|LOGNAME|TMP|TEMP|TMPDIR|TMPPREFIX|TZ'
-  + '|LANG|LANGUAGE|LC_[A-Z]+|PS[0-9]|PROMPT_[A-Z]+|BASH[0-9A-Z_]*|ZSH[0-9A-Z_]*|ZLE[0-9A-Z_]*|ZDOTDIR|HIST(?:CMD|CONTROL|FILE|FILESIZE|IGNORE|SIZE|TIMEFORMAT)|COMP_[A-Z]+|COMPREPLY|COPROC|EPOCH[A-Z]+'
-  + '|OPT(?:ARG|ERR|IND)|REPLY|MAPFILE|FUNCNAME|FUNCNEST|GROUPS|E?UID|E?GID|PPID|DIRSTACK|PIPESTATUS|GLOBIGNORE|EXECIGNORE|FIGNORE|IGNOREEOF|INPUTRC|CHILD_MAX'
-  + '|MAIL|MAILCHECK|MAILPATH|COLUMNS|LINES|TIMEFORMAT|TMOUT|POSIXLY_CORRECT|HOST(?:NAME|FILE|TYPE)|OSTYPE|MACHTYPE|READLINE_[A-Z]+)$',
-)
-// zsh ties or reserves these too (path is PATH).
-const ZSH_OWNED = /^(?:HOST|R?PROMPT[0-9]?|RPS[0-9]|SAVEHIST|TIMEFMT|WORDCHARS|NULLCMD|READNULLCMD|KEYTIMEOUT|STTY|ARGC|MATCH|MBEGIN|MEND|path|cdpath|fpath|manpath|mailpath|module_path|fignore|prompt|psvar|watch|status|pipestatus|argv|signals|match|mbegin|mend|options|commands|functions|aliases|parameters|history|dirstack)$/
-/** Can the variable be dropped: nothing but the $NAME uses in the command reads it? */
-const isPrivate = (name: string, facts: Facts): boolean =>
-  !SHELL_OWNED.test(name) && !(facts.isZsh && ZSH_OWNED.test(name)) && !facts.exported?.has(name)
+/** `name` without a $ in a text that does arithmetic, where 10-N and 100/N read N. */
+const ARITHMETIC = /\(\(|\$\[|\blet\b|\[\[|[A-Za-z0-9_]\[|\$\{[A-Za-z_][A-Za-z0-9_]*:[^-=+?]/
+const namedInArithmetic = (text: string, name: string): boolean =>
+  ARITHMETIC.test(text) && new RegExp(`(^|[^A-Za-z0-9_$\{])${name}(?![A-Za-z0-9_])`).test(text)
+
+/** Variables the shell or the programs it starts read without a $NAME in the command. */
+const READ_UNNAMED =
+  /^(HOME|PATH|IFS|PWD|OLDPWD|CDPATH|SHELL|USER|LOGNAME|HOSTNAME|TERM|COLUMNS|LINES|NO_COLOR|FORCE_COLOR|LANG|LANGUAGE|TZ|TMP|TEMP|TMPDIR|USERPROFILE|APPDATA|LOCALAPPDATA|EDITOR|VISUAL|PAGER|BROWSER|DISPLAY|ENV|BASH_ENV|ZDOTDIR|POSIXLY_CORRECT|RANDOM|SECONDS|REPLY|CI|DEBUG|PORT|CC|CXX|CFLAGS|CXXFLAGS|LDFLAGS|MAKEFLAGS|GOPATH|GOROOT|GOFLAGS|GOOS|GOARCH|VIRTUAL_ENV|DATABASE_URL|(?:https?|all|no|ftp)_proxy|(?:HTTPS?|ALL|NO|FTP)_PROXY|PS\d|(?:LC|LD|DYLD|XDG|GIT|GH|GITHUB|SSH|NODE|NPM|npm|PYTHON|PIP|UV|VIRTUALENV|CONDA|JAVA|MAVEN|GRADLE|CARGO|RUST|RUBY|GEM|BUNDLE|DOCKER|COMPOSE|KUBE|HELM|AWS|AZURE|GOOGLE|CLOUDSDK|ANTHROPIC|CLAUDE|OPENAI|MYSQL|MSYS|MSYS2|BASH|ZSH)_[A-Za-z0-9_]+|MSYS|LESS|JAVA_HOME|HIST[A-Z]+|PG[A-Z]+)$/
+/** Variables the shell sets, or reads for its own work. */
+const SHELL_OWNED =
+  /^(_|S?RANDOM|LINENO|FPATH|SHELLOPTS|SHLVL|USERNAME|TMPPREFIX|PROMPT_[A-Z]+|(?:BASH|ZSH|ZLE)[0-9A-Z_]*|COMP_[A-Z]+|COMPREPLY|COPROC|EPOCH[A-Z]+|OPT(?:ARG|ERR|IND)|MAPFILE|FUNCNAME|FUNCNEST|GROUPS|E?UID|E?GID|PPID|DIRSTACK|PIPESTATUS|GLOBIGNORE|EXECIGNORE|FIGNORE|IGNOREEOF|INPUTRC|CHILD_MAX|MAIL|MAILCHECK|MAILPATH|TIMEFORMAT|TMOUT|HOST(?:FILE|TYPE)|OSTYPE|MACHTYPE|READLINE_[A-Z]+)$/
+/** zsh ties or reserves these too (path is PATH). */
+const ZSH_OWNED =
+  /^(HOST|R?PROMPT[0-9]?|RPS[0-9]|SAVEHIST|TIMEFMT|WORDCHARS|NULLCMD|READNULLCMD|KEYTIMEOUT|STTY|ARGC|MATCH|MBEGIN|MEND|path|cdpath|fpath|manpath|mailpath|module_path|fignore|prompt|psvar|watch|status|pipestatus|argv|signals|match|mbegin|mend|options|commands|functions|aliases|parameters|history|dirstack)$/
+/** May something read `name` that the text does not show? Then its assignment has to stay. */
+const readUnnamed = (name: string, facts: Facts): boolean =>
+  READ_UNNAMED.test(name) || SHELL_OWNED.test(name) || (facts.isZsh && ZSH_OWNED.test(name)) || facts.exported?.has(name) === true
 /** Commands that read or export the shell's variables without writing $NAME: `source x.sh`, `eval`, `set -a`. */
 const READS_VARIABLES =
-  /(?:^|[;&|(){}`\n!]|\b(?:then|do|else|elif|if|while|until|time|command|builtin))[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*\\?(?:source|\.|eval|trap|set|setopt|declare|typeset)(?=[\s;&|)]|$)/
+  /(?:^|[;&|(){}`\n!]|\b(?:then|do|else|elif|if|while|until|time|command|builtin))[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*=\S*[ \t]+)*(?:(?:command|builtin)[ \t]+)?\\?(?:source|\.|eval|trap|set|setopt|declare|typeset)(?=[\s;&|)]|$)/
 
 const READER = /^(?:source|\.|eval|trap|set|setopt|declare|typeset)$/
 /** Is one of those run, also when quoted or after a prefix (`"eval"`, `2>f eval`, `A="a b" eval`, `command -p eval`), or is every variable exported? */
@@ -832,14 +834,15 @@ export type SetupResult = { command: string; changes: Change[] }
 
 /** One standalone `NAME=value` statement, inlined into its uses and removed. */
 const inlineOneAssignment = (command: string, facts: Facts): SetupResult | undefined => {
+  const { home, isZsh } = facts
   const { words } = lex(command)
   for (let k = 0; k < words.length; k++) {
     const w = words[k]!
     if (!w.isAssignment) continue
     const seg = words.filter(x => x.segment === w.segment)
     if (seg[0] !== w || seg.length !== 1) continue // NAME=x cmd, or several: a prefix, not a statement
-    const a = plainValue(w.raw, facts.home)
-    if (!a || !isPrivate(a.name, facts)) continue
+    const a = plainValue(w.raw, home)
+    if (!a || readUnnamed(a.name, facts)) continue
     if (!atTopLevel(words, command, k)) continue
     const prevEnd = k > 0 ? words[k - 1]!.end : 0
     const before = opBetween(command, prevEnd, w.start)
@@ -857,9 +860,8 @@ const inlineOneAssignment = (command: string, facts: Facts): SetupResult | undef
     const rest = command.slice(w.end)
     if (namedBare(command.slice(0, w.start), a.name) || namedBare(rest, a.name)) continue
     if (usesName(command.slice(0, w.start), a.name)) continue // used before it is set
-    const replaced = substitute(rest, a.name, a.value, facts.isZsh)
-    if (replaced === undefined) continue
-    if (replaced === rest) continue // no visible use: something else may read it
+    const replaced = substitute(rest, a.name, a.value, isZsh)
+    if (replaced === undefined || replaced === rest) continue // no use in sight: a child may read it, so it stays
     const afterSep = /^[ \t]*(&&|;|\n)[ \t]*/.exec(rest)![0].length
     const out = command.slice(0, w.start) + replaced.slice(afterSep)
     return { command: out, changes: [{ rule: 'inline-shell-var', before: `$${a.name}`, after: a.value }] }
@@ -883,7 +885,8 @@ const unrollOneLoop = (command: string, facts: Facts): SetupResult | undefined =
     const before = opBetween(command, k > 0 ? words[k - 1]!.end : 0, f.start)
     if (!['', ';', '\n', ';\n', '\n\n'].includes(before) || (before === '' && k > 0)) continue // `time for`, `! for`: about the whole loop
     const name = words[k + 1]
-    if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name.raw) || words[k + 2]?.raw !== 'in' || !isPrivate(name.raw, facts)) continue
+    if (!name || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name.raw) || words[k + 2]?.raw !== 'in') continue
+    if (readUnnamed(name.raw, facts)) continue
     const items = words.slice(k + 3).filter(x => x.segment === f.segment)
     const doW = words[k + 3 + items.length]
     if (!doW || !doW.isCommand || doW.raw !== 'do' || items.length === 0 || items.length > 20) continue
@@ -906,9 +909,9 @@ const unrollOneLoop = (command: string, facts: Facts): SetupResult | undefined =
     const after = tailWord ? opBetween(command, doneW.end, tailWord.start) : opBetween(command, doneW.end, command.length)
     if (!['', ';', '\n', ';\n', '\n\n'].includes(after) || (!tailWord && !complete)) continue
     const body = command.slice(doW.end, doneW.start).trim().replace(/;\s*$/, '').trim()
-    if (body.endsWith('&')) continue // a background job: `a &; b` is no command
     if (body === '' || /(^|\s)#/.test(body) || !scanRefs(body).complete) continue
-    // The loop leaves its last item in the variable: a later step that reads it, also as $((5-i)), needs the loop.
+    if (/(^|[^\\])&$/.test(body)) continue // a parallel loop: `cmd &; cmd &` does not parse
+    // The loop leaves its last item in the variable: a later step that reads it, with or without a $, needs the loop.
     const later = command.slice(doneW.end)
     if (namedBare(body, name.raw) || usesName(later, name.raw) || namedBare(later, name.raw)) continue
     // Text set before the loop and expanded in it, or a name exported before it: the loop variable is read there.
