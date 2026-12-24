@@ -656,3 +656,17 @@ test('a saved title comment carries the local date', async ($, on) => {
   await $.classic.UserPromptSubmit({ prompt: 'the title should be Billing Research', source: 'user', session_title: 'research the billing' })
   expect(w.files[RULES_PATH]).toContain('- 2027-01-01, title was')
 })
+
+test('a rules file that is there but cannot be read is never overwritten by a comment', async ($, on) => {
+  const w = world(on, answered('X'))
+  const written: string[] = []
+  Object.defineProperty(w.files, RULES_PATH, {
+    get: () => {
+      throw new Error('EBUSY')
+    },
+    set: (text: string) => void written.push(text),
+  })
+  await $.classic.UserPromptSubmit({ prompt: 'bad title', source: 'user', session_title: 'Billing Fix' })
+  await w.clock.settle()
+  expect(written).toEqual([])
+})

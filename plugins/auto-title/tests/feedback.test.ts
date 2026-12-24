@@ -11,7 +11,9 @@ const JUDGE = { kind: 'judge' }
 test('"the title should be <style>" is about a page: not a comment on the session', () => {
   for (const c of [
     'make the card header blue, the title should be bold',
+    'the title should be centered',
     'the title should be centered on mobile',
+    'the title should be fixed at the top',
     'the title should be left of the save button',
     'the title should be a bit bigger',
     'the title should be 24px',
@@ -67,6 +69,44 @@ test('apostrophes are not quotes around a title', () => {
   expect(titleFeedback("the title should be 'Billing Fix', not the task's")).toEqual(name('Billing Fix'))
 })
 
+test('a direction about the title is a judgement, never the title itself', () => {
+  for (const p of [
+    'the session title should be updated',
+    'the title should be two words',
+    'the session title should be Sentence Case',
+    'the title should be shorter, not "Quarterly Pricing Review Notes"',
+    "the title should be shorter, it's Bob's project",
+  ])
+    expect([p, titleFeedback(p)]).toEqual([p, { kind: 'judge' }])
+  // Names stay names, and a quoted title counts where one is given.
+  expect(titleFeedback('the title should be Updated Pricing')).toEqual({ kind: 'name', title: 'Updated Pricing' })
+  expect(titleFeedback('the title should be shorter, like "Billing Fix"')).toEqual({ kind: 'name', title: 'Billing Fix' })
+  expect(titleFeedback('the title should be Billing Fix, not "Old One"')).toEqual({ kind: 'name', title: 'Billing Fix' })
+})
+
+test('a comment on the title of another thing named in the sentence is not caught', () => {
+  for (const p of [
+    'In the PRD, the title should be Billing v2',
+    'the titles are too long on slides 3 and 4, shorten them',
+    'make the chart titles shorter, the titles are too long',
+  ])
+    expect([p, titleFeedback(p)]).toEqual([p, undefined])
+  expect(titleFeedback('the session title should be Report Fix, I am in the doc now')).toEqual({ kind: 'name', title: 'Report Fix' })
+  expect(titleFeedback('the title should be Report Builder')).toEqual({ kind: 'name', title: 'Report Builder' })
+})
+
+test("don't keep the title asks again", () => {
+  expect(titleFeedback("don't keep the title, it's bad")).toEqual({ kind: 'judge' })
+  expect(titleFeedback('do not keep this title')).toEqual({ kind: 'judge' })
+  expect(titleFeedback("don't change the title")).toEqual({ kind: 'keep' })
+})
+
+test('keep the title short asks for a shorter one, it does not lock the current one', () => {
+  for (const p of ['keep the title short', 'keep the title under four words', 'leave the title shorter next time'])
+    expect([p, titleFeedback(p)]).toEqual([p, { kind: 'judge' }])
+  expect(titleFeedback('keep the title as is')).toEqual({ kind: 'keep' })
+})
+
 test('withCorrection: the entry goes under the corrections heading, before the next section', () => {
   const text = '## Session title rules\n- Two words.\n\n## Session title corrections\n\n- old\n\n## Notes\nmine\n'
   const one = withCorrection(text, 'NEW', 'Old', '2026-12-22')!
@@ -75,8 +115,19 @@ test('withCorrection: the entry goes under the corrections heading, before the n
   expect(withCorrection(one, 'NEW', 'Old', '2026-12-23')).toBeUndefined()
   // An empty section, and a heading of another level: found as titleRules finds it.
   const empty = withCorrection('# Session title rules\n- Two.\n# Session Title Corrections\n# Notes\nx', 'NEW', '', '2026-12-22')!
-  expect(empty).toBe('# Session title rules\n- Two.\n# Session Title Corrections\n\n- 2026-12-22:\n  > NEW\n\n# Notes\nx')
+  expect(empty).toBe('# Session title rules\n- Two.\n# Session Title Corrections\n- 2026-12-22:\n  > NEW\n\n# Notes\nx')
   expect(titleRules(empty)).toContain('> NEW')
+  // The section runs to the next heading of its level or higher, so a deeper one stays in it.
+  const deep = withCorrection('# Session title rules\n- Two.\n\n### Session title corrections\n\n#### Old\n- old\n\n### Notes\nx', 'NEW', '', '2026-12-22')!
+  expect(deep).toContain('- old\n- 2026-12-22:\n  > NEW\n\n### Notes\nx')
+})
+
+test('withCorrection: with a section after the corrections, the entry goes above it, where the ask reads it', () => {
+  const file = '## Session title rules\n- short\n\n## Session title corrections\n\n- old\n\n## Agent naming\n- other\n'
+  const next = withCorrection(file, 'bad title', 'X', '2026-12-22')!
+  expect(titleRules(next)).toContain('bad title')
+  expect(next.endsWith('\n\n## Agent naming\n- other\n')).toBe(true)
+  expect(withCorrection(next, 'bad title', 'X', '2026-12-22')).toBeUndefined()
 })
 
 test('isSkipped: slash commands, not paths', () => {

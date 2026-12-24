@@ -4,9 +4,9 @@
  * is the model's answer waiting for the next prompt. `count` and `recent` track
  * the real prompts, so the model is asked again every 5 of them; `asking` is true
  * while the model runs. `hand` is true while the title was set by hand (by the user or
- * Claude, not this mod): it is kept for good, unless it is made of harness
- * words, which the next 5-prompt mark replaces from context. `round` goes up
- * on each hand rename, so a model answer asked before it is dropped.
+ * Claude, not this mod): it is kept for good, unless the whole title is a
+ * harness name, which the next 5-prompt mark replaces from context. `round`
+ * goes up on each hand rename, so a model answer asked before it is dropped.
  */
 export type AutoTitlePending = {
   sessionId: string

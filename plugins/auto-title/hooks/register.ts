@@ -202,7 +202,14 @@ const saveCorrection = async ($: EngineInterface, opts: Options, own: string, cu
   try {
     const path = await rulesPath($, opts.rulesFile)
     if (path === undefined) return false
-    const text = await rulesText($, path)
+    let text: string
+    try {
+      text = String(await $.fs.read(path))
+    } catch {
+      // A file that is there but cannot be read now stays as it is: writing would drop its rules.
+      if (await $.fs.exists(path)) return false
+      text = SEED_RULES
+    }
     const date = localDate(await $.clock.now())
     const next = withCorrection(text, own, current, date)
     if (next === undefined) return false
