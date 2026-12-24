@@ -26,7 +26,7 @@ export const BLOCKS: Record<BlockId, string> = {
   'gc-prune': 'git gc --prune=now deletes unreachable commits at once',
   'prune': 'git prune deletes unreachable objects',
   'stash-drop': 'git stash drop or clear deletes stashed work',
-  'discard-all': 'git checkout or restore of the whole tree (. :/ *) throws away every uncommitted change',
+  'discard-all': 'git checkout or restore of the whole tree (. :/ *), or a forced checkout or switch (-f), throws away every uncommitted change',
 }
 
 export type Hit = { id: BlockId; what: string }
@@ -42,7 +42,20 @@ function gitSub(args: string[]): { sub: string; rest: string[] } {
 }
 
 const PUSH_TAKES = /^(-o|--push-option|--repo|--receive-pack|--exec)$/
-const WHOLE_TREE = new Set(['.', './', ':/', ':/*', '*', ':(top)'])
+const WHOLE_TREE = new Set(['.', ':/', ':/*', '*', '**', ':(top)'])
+// `./`, `./*` and `./.` name the same files as `.` and `*`.
+const treePath = (p: string) => p.replace(/^(?:\.\/+)+/, '') || '.'
+
+/** Matches a long option as git reads it: whole, or cut to `min` letters or more (`--har` is `--hard`). */
+const long = (name: string, min: number): RegExp =>
+  new RegExp(`^--${name.slice(0, min)}${[...name.slice(min)].reduceRight((rest, c) => `(?:${c}${rest})?`, '')}$`)
+const HARD = long('hard', 1)
+const MIRROR = long('mirror', 1)
+const PUSH_DELETE = long('delete', 2)
+const PUSH_PRUNE = long('prune', 3)
+const FORCE = long('force', 1)
+const BRANCH_FORCE = long('force', 4) // `--for` could be `--format`
+const DISCARD = long('discard-changes', 2)
 
 /** The hard block a git command (its words after `git`) hits, or undefined. */
 export function gitBlock(args: string[]): Hit | undefined {
@@ -53,8 +66,8 @@ export function gitBlock(args: string[]): Hit | undefined {
   const hit = (id: BlockId, what: string): Hit => ({ id, what: what.trim() })
   switch (sub) {
     case 'push': {
-      if (has(/^(--force|--force-with-lease(=.*)?|--mirror)$/) || has(/^-[a-zA-Z]*f[a-zA-Z]*$/)) return hit('force-push', `git push ${flags.join(' ')}`)
-      if (has(/^(--delete|--prune)$/) || has(/^-[a-zA-Z]*d[a-zA-Z]*$/)) return hit('push-delete', `git push ${flags.join(' ')}`)
+      if (has(/^(--force|--force-w[a-z-]*(=.*)?)$/) || has(MIRROR) || has(/^-[a-zA-Z]*f[a-zA-Z]*$/)) return hit('force-push', `git push ${flags.join(' ')}`)
+      if (has(PUSH_DELETE) || has(PUSH_PRUNE) || has(/^-[a-zA-Z]*d[a-zA-Z]*$/)) return hit('push-delete', `git push ${flags.join(' ')}`)
       const ops: string[] = []
       for (let i = 0; i < rest.length; i++) {
         const a = rest[i] ?? ''
@@ -66,14 +79,14 @@ export function gitBlock(args: string[]): Hit | undefined {
       return ref.startsWith('+') ? hit('force-push', `git push with a forced refspec ${ref}`) : hit('push-delete', `git push deleting a remote ref ${ref}`)
     }
     case 'reset':
-      return has(/^--hard$/) ? hit('reset-hard', 'git reset --hard') : undefined
+      return has(HARD) ? hit('reset-hard', 'git reset --hard') : undefined
     case 'branch':
       if (has(/^-[a-zA-Z]*D/)) return hit('branch-force-delete', 'git branch -D')
-      return has(/^(-[a-zA-Z]*d[a-zA-Z]*|--delete)$/) && has(/^(-[a-zA-Z]*f[a-zA-Z]*|--force)$/)
+      return has(/^(-[a-zA-Z]*d[a-zA-Z]*|--delete)$/) && (has(/^-[a-zA-Z]*f[a-zA-Z]*$/) || has(BRANCH_FORCE))
         ? hit('branch-force-delete', 'git branch --delete --force')
         : undefined
     case 'clean':
-      return has(/^(-[a-zA-Z]*f[a-zA-Z]*|--force)$/) ? hit('clean-force', `git clean ${flags.join(' ')}`) : undefined
+      return has(/^-[a-zA-Z]*f[a-zA-Z]*$/) || has(FORCE) ? hit('clean-force', `git clean ${flags.join(' ')}`) : undefined
     case 'filter-branch':
     case 'filter-repo':
       return hit('history-rewrite', `git ${sub}`)
@@ -87,13 +100,20 @@ export function gitBlock(args: string[]): Hit | undefined {
       return has(/^(-n|--dry-run)$/) ? undefined : hit('prune', 'git prune')
     case 'stash':
       return action === 'clear' || action === 'drop' ? hit('stash-drop', `git stash ${action}`) : undefined
+    case 'switch':
+      // In a cluster, c and C take the rest as the new branch's name: `-cfix` forces nothing.
+      return has(/^-[^-cC]*f/) || has(FORCE) || has(DISCARD) ? hit('discard-all', `git switch ${flags.join(' ')}`) : undefined
     case 'checkout':
     case 'restore': {
       if (sub === 'restore' && has(/^(-S|--staged)$/) && !has(/^(-W|--worktree)$/)) return undefined
       const dd = rest.indexOf('--')
       const paths = dd >= 0 ? rest.slice(dd + 1) : rest.filter(a => !a.startsWith('-'))
-      const whole = paths.find(p => WHOLE_TREE.has(p))
-      return whole ? hit('discard-all', `git ${sub} ${whole} (every file)`) : undefined
+      const whole = paths.find(p => WHOLE_TREE.has(treePath(p)))
+      if (whole) return hit('discard-all', `git ${sub} ${whole} (every file)`)
+      // A forced checkout with no file named resets every file; b and B take the rest of a cluster as a name.
+      const forced = sub === 'checkout' && (has(/^-[^-bB]*f/) || has(FORCE))
+      const makes = has(/^-[^-]*[bB]$/) // the next word is the new branch, not a file
+      return forced && dd < 0 && paths.length <= (makes ? 2 : 1) ? hit('discard-all', `git checkout ${flags.join(' ')}`) : undefined
     }
     default:
       return undefined
