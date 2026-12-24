@@ -34,6 +34,16 @@ const KEEP_IT = new RegExp(
   'i',
 )
 
+// "don't keep the title" rejects it, "keep the title short" says how it should look.
+const NOT_KEPT = new RegExp(String.raw`\b(?:don['’]?t|do\s+not|never|shouldn['’]?t|should\s+not|can['’]?t|cannot)\s+(?:keep|leave)\s+(?:the|this|my)\s+${TITLE_NOUN}\b`, 'i')
+const NUMBER = String.raw`(?:\d+|one|two|three|four|five|six|seven|eight)`
+const KEEP_HOW = new RegExp(
+  String.raw`\b(?:keep|leave)\s+(?:the|this|my)\s+${TITLE_NOUN}\s+(?:(?:a\s+bit|much|way|very|really|nice\s+and)\s+)?`
+  + String.raw`(?:short|long|brief|concise|simple|simpler|clear|specific|generic|different|descriptive|plain|under|below|within|about|more|less|at\s+most|max`
+  + String.raw`|(?:to|at)\s+(?:at\s+most\s+|under\s+|max\s+)?${NUMBER}|${NUMBER}\s+words?)`,
+  'i',
+)
+
 const JUDGED = new RegExp(
   String.raw`\b(?:bad|wrong|weird|confusing|odd|useless|vague|generic|meaningless|ugly|terrible|awful)\s+${TITLE_NOUN}\b`
   + String.raw`|\b${TITLE_NOUN}\s+(?:is|was|looks|sounds|feels|seems|makes|are)\b[^.\n]{0,40}?`
@@ -49,7 +59,16 @@ const JUDGED = new RegExp(
 const DESCRIBES = new RegExp(
   String.raw`^(?:a\s+bit\s+|much\s+|way\s+|more\s+|less\s+|a\s+lot\s+)?`
   + String.raw`(?:shorter|longer|clearer|better|simpler|specific|different|clear|short|long|about\b|more\b|less\b`
-  + String.raw`|the\s+(?:project|feature|topic|subject|work|overall)\b|what\b|something\b|based\b|(?:title|sentence)\s+case\b)`,
+  + String.raw`|the\s+(?:project|feature|topic|subject|work|overall)\b|what\b|something\b|based\b)`,
+  'i',
+)
+// More of them, only when nothing that could be a name follows: "should be updated", "should be
+// two words", but not "should be Updated Pricing".
+const DIRECTS = new RegExp(
+  String.raw`^(?:(?:always|automatically|just|only|really|at\s+most|max|maximum|up\s+to|no\s+more\s+than|under|below|around)\s+)*`
+  + String.raw`(?:updated|changed|fixed|renamed|removed|improved|reworded|rewritten|shortened|reset|refreshed|kept|set|descriptive|concise|brief|accurate|correct|right|good|nicer|catchier|readable|meaningful|relevant|unique|consistent|capitalized|lowercase|uppercase|(?:in\s+)?(?:title|sentence)\s+case|in\s+(?:english|lowercase|uppercase|caps)`
+  + String.raw`|${NUMBER}(?:\s*(?:-|to|or)\s*${NUMBER})?\s*(?:words?|chars?|characters?|letters?)(?:\s+(?:long|max|or\s+(?:less|fewer)|at\s+most))?)`
+  + String.raw`(?=\s*(?:$|[.,;:!?\n])|\s+(?:and|or|but|to|by|with|when|after|every|again|now|too|so|if|for|enough|than|please|instead)\b)`,
   'i',
 )
 // Words that style a title on a page: "the title should be bold". Lowercase only: "Dark Mode" is a name.
@@ -69,23 +88,43 @@ const CALLED = new RegExp(
 )
 // A title rather than a description: "Search Revamp", "iOS Crash", "2026 Roadmap", or a script with no capitals.
 const LOOKS_NAMED = /^(?:\p{Ll}?\p{Lu}|\p{Lo}|\p{N}.*\p{Lu})/u
-// A quote opens and closes at a word's edge, so the apostrophes in "the project's name" are none.
-const QUOTED = /(?<![\p{L}\p{N}])["“`']([^"”`']{2,60})["”`'](?![\p{L}\p{N}])/u
+// A quoted span; an apostrophe inside a word opens or closes none.
+const QUOTED = /"([^"\n]{2,60})"|“([^”\n]{2,60})”|`([^`\n]{2,60})`|(?<!\w)'([^\n]{2,60}?)'(?!\w)/
+// What may stand between a description and the title it gives: 'shorter, like "Billing Fix"'.
+const INTRODUCES = /(?:[:,]|\blike|\bsuch\s+as|\be\.g\.|\bmaybe|\bso)\s*$/i
 const STOP_AT = /\s+(?:instead|please|thanks|because|since|not|so\s+that)\b|[.!?;,]\s|[.!?;]$/i
 
 // "the page title is wrong" is about a page, not this session.
 const OTHER_TITLES = new Set(
   ('page post issue pr ticket email mail doc document slide deck chart graph column window html meta '
+    + 'prd spec readme presentation dashboard modal dialog form memo paper '
     + 'section job book song video card blog article product file report table figure plot app site').split(' '),
 )
 
+const isOther = (word: string): boolean => {
+  const w = word.replace(/\W/g, '').toLowerCase()
+  return OTHER_TITLES.has(w) || OTHER_TITLES.has(w.replace(/s$/, ''))
+}
+const OWN_NOUN = /\b(?:session|tab|chat)\b/i
+const PLACED = /\b(?:in|on|of|for|from|inside|at)\s+(?:(?:the|this|that|these|those|my|our|your|a|an|each|every|all|both)\s+)?(?:[\w-]+\s+)?([\w-]+)/gi
+
+/** Does the sentence around the match name another titled thing: "in the PRD", "on slides 3 and 4", "chart titles"? */
+const otherNamed = (own: string, m: RegExpExecArray): boolean => {
+  if (OWN_NOUN.test(m[0].slice(0, m[0].length - (m.groups?.rest ?? '').length))) return false
+  const from = Math.max(...['. ', '! ', '? ', '\n'].map(s => own.lastIndexOf(s, m.index))) + 1
+  const end = own.slice(m.index).search(/[.!?]\s|\n/)
+  const sentence = own.slice(from, end < 0 ? own.length : m.index + end).replace(new RegExp(QUOTED.source, 'g'), ' ')
+  for (const p of sentence.matchAll(PLACED)) if (p[0].split(/\s+/).slice(1).some(isOther)) return true
+  return [...sentence.matchAll(/([\w-]+)\s+(?:titles?|names?)\b/gi)].some(x => isOther(x[1]!))
+}
+
 /** False when the title word in the match belongs to another thing ("page title"). */
 const aboutSession = (own: string, m: RegExpExecArray | null): boolean => {
-  if (m === null) return false
+  if (m === null || otherNamed(own, m)) return false
   const before = own.slice(0, m.index).split(/\s+/).filter(Boolean)
   const words = [...before.slice(-1), ...m[0].split(/\s+/).filter(Boolean)]
   for (let i = 1; i < words.length; i++) {
-    if (/^(?:titles?|names?)\b/i.test(words[i]!) && OTHER_TITLES.has(words[i - 1]!.replace(/\W/g, '').toLowerCase())) return false
+    if (/^(?:titles?|names?)\b/i.test(words[i]!) && isOther(words[i - 1]!)) return false
   }
   return true
 }
@@ -105,22 +144,31 @@ const isCode = (call: string | undefined, rest: string): boolean =>
 /** What a prompt says about the session title, or undefined when it says nothing about it. */
 export const titleFeedback = (own: string): TitleFeedback | undefined => {
   if (!own || own.length > 600) return undefined
+  if (aboutSession(own, NOT_KEPT.exec(own) ?? KEEP_HOW.exec(own))) return { kind: 'judge' }
   if (aboutSession(own, KEEP_IT.exec(own))) return { kind: 'keep' }
   const m = NAME_IT.exec(own)
   if (m !== null && !aboutSession(own, m)) return undefined
   const rest = (m?.groups?.rest ?? '').trim()
   if (m !== null && !isCode(m.groups?.call, rest)) {
+    const describes = DESCRIBES.test(rest) || DIRECTS.test(rest)
     const noun = m.groups?.noun
     // A bare "title" being styled is one on a page; "the session title should be bold" is not.
-    if (noun !== undefined && /^titles?$/i.test(noun) && STYLES.test(rest) && !DESCRIBES.test(rest)) return undefined
+    if (noun !== undefined && /^titles?$/i.test(noun) && !describes && STYLES.test(rest)) return undefined
+    // A quoted title counts at the start, inside the name, or introduced after a description; one
+    // after "not" or in a later clause is the title being rejected or something else.
     const q = QUOTED.exec(rest)
-    if (q !== null) return { kind: 'name', title: q[1]!.trim() }
+    if (q !== null) {
+      const lead = rest.slice(0, q.index)
+      if (lead.trim() === '' || (describes ? INTRODUCES.test(lead) : !STOP_AT.test(lead)))
+        return { kind: 'name', title: (q[1] ?? q[2] ?? q[3] ?? q[4])!.trim() }
+    }
+    if (describes) return { kind: 'judge' }
     const verb = m.groups?.verb
     if (verb !== undefined && verb.toLowerCase() !== 'be') return { kind: 'judge' } // "should say the project": a direction
     const line = rest.split('\n')[0] ?? ''
     const cut = STOP_AT.exec(line)
     const title = trimChars((cut === null ? line : line.slice(0, cut.index)).trim(), '"\'`*.,:;!?() ').trim()
-    // After "should be" a lowercase phrase is as likely a description ("two words"): only a capital names.
+    // After "should be" a lowercase phrase is as likely a description: only a capital names.
     const isName = noun === undefined || LOOKS_NAMED.test(title)
     if (isName && title !== '' && title.split(/\s+/).length <= 6 && !DESCRIBES.test(title)) return { kind: 'name', title }
     return { kind: 'judge' }
@@ -142,20 +190,20 @@ export const withCorrection = (text: string, own: string, current: string, date:
   const lines = text.split('\n')
   const levels = lines.map(l => HEADING.exec(l)?.[1]?.length ?? 0)
   const at = lines.findIndex(l => HEADING.exec(l)?.[2]?.toLowerCase() === CORRECTIONS_HEADING.slice(3).toLowerCase())
-  // The section ends at the next heading of its level or higher.
+  // The section ends at the next heading of its level or higher: the entry goes above it, where
+  // later asks read it.
   const next = at < 0 ? -1 : levels.findIndex((n, i) => i > at && n > 0 && n <= levels[at]!)
-  const section = next < 0 ? text : lines.slice(0, next).join('\n')
-  if (section.trimEnd().endsWith(quoted.trimEnd())) return undefined
-  const entry = `- ${date}${current ? `, title was "${current}"` : ''}:\n${quoted}\n`
   if (next >= 0) {
-    const isEmpty = lines.slice(at + 1, next).every(l => l.trim() === '')
-    return `${section.trimEnd()}\n${isEmpty ? '\n' : ''}${entry}\n${lines.slice(next).join('\n')}`
+    const above = withCorrection(`${lines.slice(0, next).join('\n').replace(/\s+$/, '')}\n`, own, current, date)
+    return above === undefined ? undefined : `${above}\n${lines.slice(next).join('\n')}`
   }
+  if (text.replace(/\n+$/, '').endsWith(quoted)) return undefined
+  const head = `- ${date}${current ? `, title was "${current}"` : ''}:`
   let add = ''
   if (at < 0) {
     add += (text !== '' && !text.endsWith('\n\n') ? (text.endsWith('\n') ? '\n' : '\n\n') : '') + `${CORRECTIONS_HEADING}\n\n`
   } else if (!text.endsWith('\n')) {
     add += '\n'
   }
-  return `${text}${add}${entry}`
+  return `${text}${add}${head}\n${quoted}\n`
 }
