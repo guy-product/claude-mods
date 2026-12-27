@@ -108,6 +108,11 @@ const isOther = (word: string): boolean => {
 }
 // What the prompt asks to work on: "add a modal", "make a bar chart", "build the landing hero".
 const WORKED_ON = /\b(?:add|make|build|create|open|write|draft|design|redesign|update|fix|change|edit|redo|insert|generate|render|draw|plot|show|file|need|want)\s+(?:me\s+|us\s+)?(?:(?:a|an|the|this|that|another|my|our)\s+)?((?:[\w-]+\s+){0,3}[\w-]+)/gi
+// Work on these says nothing about a title: "fix the app", "open the file", "change the window".
+const NO_TITLE_OF_ITS_OWN = new Set('app site file job window column product html meta'.split(' '))
+const isTitled = (word: string): boolean => isOther(word) && !NO_TITLE_OF_ITS_OWN.has(word.replace(/\W/g, '').toLowerCase().replace(/s$/, ''))
+// "stop changing the title", "the title keeps changing": only the session's title changes by itself.
+const CHANGES_ITSELF = /\b(?:stop\s+changing|never\s+change|keeps\s+changing)\b|\b(?:should(?:\s+not|n't)|shouldn't|must\s+not)\s+change\b/i
 const THIS_SESSION = /\b(?:this|the|my)\s+(?:session|tab|chat)\b/i
 // "keep the title bar visible": a part of a page, not the session's title.
 const TITLE_PART = /^\s+(?:bar|case|tag|attribute|field|prop)s?\b/i
@@ -127,9 +132,10 @@ const otherNamed = (own: string, m: RegExpExecArray): boolean => {
 /** Does the prompt first ask for work on another titled thing ("add a modal, the title should be X")? */
 const workedOn = (own: string, m: RegExpExecArray): boolean => {
   if (OWN_NOUN.test(m[0].slice(0, m[0].length - (m.groups?.rest ?? '').length))) return false
+  if (CHANGES_ITSELF.test(m[0])) return false
   const before = own.slice(0, m.index).replace(new RegExp(QUOTED.source, 'g'), ' ')
   if (THIS_SESSION.test(before.slice(Math.max(...['. ', '! ', '? ', '\n'].map(s => before.lastIndexOf(s))) + 1))) return false
-  return [...before.matchAll(WORKED_ON)].some(x => x[1]!.split(/\s+/).some(isOther))
+  return [...before.matchAll(WORKED_ON)].some(x => x[1]!.split(/\s+/).some(isTitled))
 }
 
 /** False when the title word in the match belongs to another thing ("page title"). */
@@ -142,6 +148,16 @@ const aboutSession = (own: string, m: RegExpExecArray | null): boolean => {
     if (/^(?:titles?|names?)\b/i.test(words[i]!) && isOther(words[i - 1]!)) return false
   }
   return true
+}
+
+/** The first match that is about the session: an earlier one about another thing does not hide it. */
+const find = (re: RegExp, own: string): RegExpExecArray | null => {
+  const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`)
+  for (let m = g.exec(own); m !== null; m = g.exec(own)) {
+    if (aboutSession(own, m)) return m
+    g.lastIndex = m.index + 1
+  }
+  return null
 }
 
 const trimChars = (s: string, chars: string): string => {
@@ -162,10 +178,9 @@ const isCode = (call: string | undefined, rest: string): boolean =>
 /** What a prompt says about the session title, or undefined when it says nothing about it. */
 export const titleFeedback = (own: string): TitleFeedback | undefined => {
   if (!own || own.length > 600) return undefined
-  if (aboutSession(own, NOT_KEPT.exec(own) ?? KEEP_HOW.exec(own))) return { kind: 'judge' }
-  if (aboutSession(own, KEEP_IT.exec(own))) return { kind: 'keep' }
-  const m = NAME_IT.exec(own)
-  if (m !== null && !aboutSession(own, m)) return undefined
+  if (find(NOT_KEPT, own) !== null || find(KEEP_HOW, own) !== null) return { kind: 'judge' }
+  if (find(KEEP_IT, own) !== null) return { kind: 'keep' }
+  const m = find(NAME_IT, own)
   const rest = (m?.groups?.rest ?? '').trim()
   if (m !== null && !isCode(m.groups?.call, rest)) {
     const describes = DESCRIBES.test(rest) || DIRECTS.test(rest)
@@ -191,7 +206,7 @@ export const titleFeedback = (own: string): TitleFeedback | undefined => {
     if (isName && title !== '' && title.split(/\s+/).length <= 6 && !DESCRIBES.test(title)) return { kind: 'name', title }
     return { kind: 'judge' }
   }
-  if (aboutSession(own, JUDGED.exec(own))) return { kind: 'judge' }
+  if (find(JUDGED, own) !== null) return { kind: 'judge' }
   return undefined
 }
 

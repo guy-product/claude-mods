@@ -204,6 +204,8 @@ test('titleFeedback: the title of a thing the prompt asks to work on is not the 
   expect(titleFeedback('the title should be Billing Migration')).toEqual({ kind: 'name', title: 'Billing Migration' })
   expect(titleFeedback('fix the login bug. the title should be Login Fix')).toEqual({ kind: 'name', title: 'Login Fix' })
   expect(titleFeedback('please keep the title')).toEqual({ kind: 'keep' })
+  // Work on an app, a file or a window says nothing about a title; an earlier title of another thing hides no later comment.
+  for (const p of ['fix the app crash on login. stop changing the title', 'open the file and read it. keep the title', 'keep the title bar visible. Also keep the session title']) expect([p, titleFeedback(p)]).toEqual([p, { kind: 'keep' }])
   expect(titleFeedback('in this session the title should be Modal Work')).toEqual({ kind: 'name', title: 'Modal Work' })
   expect(titleFeedback('add a modal, and rename the session to Modal Work')).toEqual({ kind: 'name', title: 'Modal Work' })
 })
