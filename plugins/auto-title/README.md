@@ -36,7 +36,7 @@ All optional; set them as the Install section shows.
 ## Limits
 
 - The title only changes when you send a prompt: the engine has no other way to set it, so the model's title shows one prompt late.
-- Comment detection is English-only and pattern based; "rename it to X" alone is ignored, since that is usually about code. "The title should be X" sets X when it is quoted or starts with a capital; a lowercase X asks the model again, and a style ("bold", "centered") is taken as a page's title and ignored. A direction ("should be shorter", "keep the title short", "don't keep the title") asks the model again. A comment that names another thing's title ("in the PRD, the title should be X", "the titles on slides 3 and 4") is ignored. "Call the session X" needs the same quotes or capitals.
+- Comment detection is English-only and pattern based; "rename it to X" alone is ignored, since that is usually about code. "The title should be X" sets X when it is quoted or starts with a capital; a lowercase X asks the model again, and a style ("bold", "centered") is taken as a page's title and ignored. A direction ("should be shorter", "keep the title short", "don't keep the title") asks the model again. A comment that names another thing's title ("in the PRD, the title should be X", "the titles on slides 3 and 4", "add a modal, the title should be X"), or a part of a page ("keep the title bar visible"), is ignored; say "the session title" when a prompt also asks for such a thing. "Call the session X" needs the same quotes or capitals.
 - Each title ask is one small model call (about one per 5 prompts) on your Claude Code account.
 - Works on Windows, macOS and Linux.
 

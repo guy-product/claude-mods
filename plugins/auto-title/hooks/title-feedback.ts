@@ -99,13 +99,18 @@ const STOP_AT = /\s+(?:instead|please|thanks|because|since|not|so\s+that)\b|[.!?
 const OTHER_TITLES = new Set(
   ('page post issue pr ticket email mail doc document slide deck chart graph column window html meta '
     + 'prd spec readme presentation dashboard modal dialog form memo paper '
-    + 'section job book song video card blog article product file report table figure plot app site').split(' '),
+    + 'hero banner popup section job book song video card blog article product file report table figure plot app site').split(' '),
 )
 
 const isOther = (word: string): boolean => {
   const w = word.replace(/\W/g, '').toLowerCase()
   return OTHER_TITLES.has(w) || OTHER_TITLES.has(w.replace(/s$/, ''))
 }
+// What the prompt asks to work on: "add a modal", "make a bar chart", "build the landing hero".
+const WORKED_ON = /\b(?:add|make|build|create|open|write|draft|design|redesign|update|fix|change|edit|redo|insert|generate|render|draw|plot|show|file|need|want)\s+(?:me\s+|us\s+)?(?:(?:a|an|the|this|that|another|my|our)\s+)?((?:[\w-]+\s+){0,3}[\w-]+)/gi
+const THIS_SESSION = /\b(?:this|the|my)\s+(?:session|tab|chat)\b/i
+// "keep the title bar visible": a part of a page, not the session's title.
+const TITLE_PART = /^\s+(?:bar|case|tag|attribute|field|prop)s?\b/i
 const OWN_NOUN = /\b(?:session|tab|chat)\b/i
 const PLACED = /\b(?:in|on|of|for|from|inside|at)\s+(?:(?:the|this|that|these|those|my|our|your|a|an|each|every|all|both)\s+)?(?:[\w-]+\s+)?([\w-]+)/gi
 
@@ -119,9 +124,18 @@ const otherNamed = (own: string, m: RegExpExecArray): boolean => {
   return [...sentence.matchAll(/([\w-]+)\s+(?:titles?|names?)\b/gi)].some(x => isOther(x[1]!))
 }
 
+/** Does the prompt first ask for work on another titled thing ("add a modal, the title should be X")? */
+const workedOn = (own: string, m: RegExpExecArray): boolean => {
+  if (OWN_NOUN.test(m[0].slice(0, m[0].length - (m.groups?.rest ?? '').length))) return false
+  const before = own.slice(0, m.index).replace(new RegExp(QUOTED.source, 'g'), ' ')
+  if (THIS_SESSION.test(before.slice(Math.max(...['. ', '! ', '? ', '\n'].map(s => before.lastIndexOf(s))) + 1))) return false
+  return [...before.matchAll(WORKED_ON)].some(x => x[1]!.split(/\s+/).some(isOther))
+}
+
 /** False when the title word in the match belongs to another thing ("page title"). */
 const aboutSession = (own: string, m: RegExpExecArray | null): boolean => {
-  if (m === null || otherNamed(own, m)) return false
+  if (m === null || otherNamed(own, m) || workedOn(own, m)) return false
+  if (/\btitles?$/i.test(m[0]) && TITLE_PART.test(own.slice(m.index + m[0].length))) return false
   const before = own.slice(0, m.index).split(/\s+/).filter(Boolean)
   const words = [...before.slice(-1), ...m[0].split(/\s+/).filter(Boolean)]
   for (let i = 1; i < words.length; i++) {

@@ -190,3 +190,20 @@ test('a first prompt that opens with a path titles the session', async ($, on) =
   await w.clock.settle()
   expect(w.asks()).toBe(1)
 })
+
+test('titleFeedback: the title of a thing the prompt asks to work on is not the session title', () => {
+  for (const p of [
+    'add a modal, the title should be Confirm Delete',
+    'make a bar chart. the title should be Monthly Signups',
+    'open an issue, the title should be Crash on empty cart',
+    'build the landing hero: the title should be "Ship faster", subtitle below it',
+    'keep the title bar visible when scrolling',
+    'leave the title field as it is',
+    'update the deck. the title is wrong',
+  ]) expect([p, titleFeedback(p)]).toEqual([p, undefined])
+  expect(titleFeedback('the title should be Billing Migration')).toEqual({ kind: 'name', title: 'Billing Migration' })
+  expect(titleFeedback('fix the login bug. the title should be Login Fix')).toEqual({ kind: 'name', title: 'Login Fix' })
+  expect(titleFeedback('please keep the title')).toEqual({ kind: 'keep' })
+  expect(titleFeedback('in this session the title should be Modal Work')).toEqual({ kind: 'name', title: 'Modal Work' })
+  expect(titleFeedback('add a modal, and rename the session to Modal Work')).toEqual({ kind: 'name', title: 'Modal Work' })
+})
