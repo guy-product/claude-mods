@@ -9,7 +9,7 @@ export const PROJECT = '/work/app'
 // The Windows test engine hands fs handlers native paths: compare drive-less with forward slashes.
 export const norm = (p: string) => p.replace(/\\/g, '/').replace(/^(?:.*\/)?[A-Za-z]:(?=\/|$)/, '')
 
-export type Opts = { cwd?: string; files?: Record<string, string>; answer?: 'allow' | 'deny' | 'none' }
+export type Opts = { cwd?: string; files?: Record<string, string>; answer?: 'allow' | 'deny' | 'none'; /** A file that is there and cannot be read. */ unreadable?: string }
 
 export function engine(on: On, o: Opts = {}) {
   const files = new Map(Object.entries(o.files ?? {}).map(([p, t]) => [norm(p), t]))
@@ -17,12 +17,25 @@ export function engine(on: On, o: Opts = {}) {
   on('session.cwd', () => ({ value: o.cwd ?? PROJECT }))
   on('fs.read', (_, e) => {
     const text = files.get(norm(String(e.path)))
-    if (text === undefined) throw new Error('ENOENT')
+    if (text === undefined || norm(String(e.path)) === o.unreadable) throw new Error('ENOENT')
     return { value: text }
   })
-  on('fs.write', (_, e) => {
-    files.set(norm(e.path), e.text)
-    return { value: undefined }
+  // The version is a count of writes, so ifVersion lands only on the text that was read.
+  const versions = new Map<string, number>()
+  const version = (p: string) => (files.has(p) ? versions.get(p) ?? 1 : 0)
+  on('fs.exists', (_, e) => ({ value: files.has(norm(String(e.path))) }))
+  on('fs.stat', (_, e) => {
+    const p = norm(String(e.path))
+    if (!files.has(p)) throw new Error('ENOENT')
+    return { value: { kind: 'file', size: files.get(p)!.length, mtimeMs: 1, isLink: false, version: version(p) } as never }
+  })
+  on('fs.write', (_, e: any) => {
+    const p = norm(e.path)
+    const at = version(p)
+    if (e.ifVersion !== undefined && e.ifVersion !== at) return { value: { isSet: false, version: at } as never }
+    files.set(p, e.text)
+    versions.set(p, at + 1)
+    return { value: (e.ifVersion === undefined ? undefined : { isSet: true, version: at + 1 }) as never }
   })
   const asks: string[] = []
   on('tool.check', async (_, e, next) => {

@@ -62,6 +62,22 @@ test('"call the session X" still names it', () => {
   expect(titleFeedback('call the session "billing fix"')).toEqual(name('billing fix'))
 })
 
+test('a lowercase name that opens like a style or a call still counts as a comment on the title', () => {
+  for (const name of ['top 10 customers', 'dark mode fix', 'big query migration', 'small fixes'])
+    expect(titleFeedback(`the title should be ${name}`)).toEqual({ kind: 'judge' })
+  expect(titleFeedback('the title should be bold')).toBeUndefined()
+  expect(titleFeedback('call this session API cleanup')).toEqual({ kind: 'name', title: 'API cleanup' })
+  expect(titleFeedback('call this session hook cleanup')).toEqual({ kind: 'name', title: 'hook cleanup' })
+  expect(titleFeedback('call this chat API with the new key')).toBeUndefined()
+})
+
+test('a comment that repeats only the last line of the entry before it is saved', () => {
+  const one = withCorrection('# Session title rules\n', 'the title is bad\nkeep the title short', 'A', '2026-12-22')!
+  const two = withCorrection(one, 'keep the title short', 'B', '2026-12-23')!
+  expect(two).toContain('2026-12-23')
+  expect(withCorrection(two, 'keep the title short', 'B', '2026-12-23')).toBeUndefined()
+})
+
 test('apostrophes are not quotes around a title', () => {
   expect(titleFeedback("the title should be the project's name, not the task's")).toEqual(JUDGE)
   expect(titleFeedback("the title should be the team's name, not the repo's name")).toEqual(JUDGE)

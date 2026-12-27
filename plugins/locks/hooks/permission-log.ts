@@ -375,6 +375,22 @@ async function settingsTexts($: EngineInterface, home: string): Promise<(string 
   return Promise.all(files.map(f => readOr($, f)))
 }
 
+// $.fs.read rejects a file over 4 MiB, so a log past this size goes on in <name>-2.jsonl, then -3.
+const PART_BYTES = 3 * 1024 * 1024
+const TRIES = 5
+
+/** One try at adding text to the log: false when another session wrote it first, so read again. */
+async function append($: Pick<EngineInterface, 'fs'>, path: string, text: string): Promise<boolean> {
+  const stat = (p: string) => $.fs.stat(p).catch(() => undefined)
+  let to = path
+  let at = await stat(to)
+  for (let n = 2; at && at.size >= PART_BYTES; n++) at = await stat((to = path.replace(/(\.[^./]*)?$/, `-${n}$1`)))
+  // A log that is there but cannot be read is left alone, by the throw: writing would drop its lines.
+  const old = at || (await $.fs.exists(to)) ? await $.fs.read(to) : ''
+  const next = `${old}${old === '' || old.endsWith('\n') ? '' : '\n'}${text}`
+  return (await $.fs.write(to, next, { ifVersion: at?.version ?? 0 })).isSet
+}
+
 /** Log one prompt that reached the user to `logPath` (`~/` allowed). */
 export function recordPrompt($: EngineInterface, logPath: string, e: { session_id: string; agent_id?: string; tool_name: string; tool_input: unknown }) {
   return serial(async () => {
@@ -394,8 +410,6 @@ export function recordPrompt($: EngineInterface, logPath: string, e: { session_i
       ...(e.agent_id !== undefined ? { agent: e.agent_id } : {}),
       ...(detail !== undefined ? { detail } : {}),
     }
-    const old = (await readOr($, path)) ?? ''
-    const sep = old === '' || old.endsWith('\n') ? '' : '\n'
-    await $.fs.write(path, `${old}${sep}${JSON.stringify(line)}\n`)
+    for (let i = 0; i < TRIES; i++) if (await append($, path, `${JSON.stringify(line)}\n`)) return
   })
 }

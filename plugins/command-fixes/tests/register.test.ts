@@ -114,6 +114,30 @@ test('no usable SHELL: nothing probed, nothing rewritten', async ($, on) => {
   expect(w.ran).toEqual(['echo ===='])
 })
 
+// The engine's own env on Windows: no SHELL, or a Windows path. Git Bash is probed; System32's bash.exe is WSL.
+for (const [name, env, there, want] of [
+  ['no SHELL', {}, true, 'C:/Program Files/Git/bin/bash.exe'],
+  ['SHELL a Windows path', { SHELL: 'D:\\Git\\bin\\bash.exe' }, false, 'D:/Git/bin/bash.exe'],
+  ['SHELL is WSL, no Git Bash', { SHELL: 'C:\\Windows\\System32\\bash.exe' }, false, undefined],
+] as [string, Record<string, string>, boolean, string | undefined][])
+  test(`Windows, ${name}: ${want ? 'Git Bash is probed and a variable is written out' : 'as written, with no note that names another cause'}`, async ($, on) => {
+    const probed: string[] = []
+    const ran: string[] = []
+    on('env.get', (_, e) => ({ value: ({ OS: 'Windows_NT', ProgramFiles: 'C:\\Program Files', ...env } as Record<string, string>)[e.name] }))
+    on('fs.exists', (_, e) => ({ value: there && String(e.path).replace(/\\/g, '/') === 'C:/Program Files/Git/bin/bash.exe' }))
+    on('process.run', (_, e: any) => {
+      probed.push(String(e.argv[0]).replace(/\\/g, '/'))
+      return { value: { exitCode: 0, stdout: 'CF_OS=MINGW64_NT\nCF_PY3=1\nCF_ENV=PATH\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('classic.UserPromptSubmit', () => ({}))
+    on('tool.call', (_, e: any) => (ran.push(e.command), { result: 'ok' }))
+    await $.classic.UserPromptSubmit({ prompt: 'go', permission_mode: 'default' })
+    const r = await $.tool.call({ tool: 'Bash', command: 'S=/x; ls $S' })
+    expect(probed).toEqual(want ? [want] : [])
+    expect(ran).toEqual([want ? 'ls /x' : 'S=/x; ls $S'])
+    if (!want) expect(r.context).toBeUndefined()
+  })
+
 test('Windows with SHELL empty, default mode: | clip still runs as Set-Clipboard, nothing probed', async ($, on) => {
   const w = world(on, '', '', false, 'win32')
   await $.classic.UserPromptSubmit({ prompt: 'go', permission_mode: 'default' })

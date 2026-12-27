@@ -1,6 +1,6 @@
 {
   "name": "auto-title",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Names an untitled session from its first real prompt and renames it as the work moves on, never over a title set by hand.",
   "author": {
     "name": "guy-product"

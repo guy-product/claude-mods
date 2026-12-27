@@ -382,6 +382,8 @@ export const RULES: Rule[] = [
           n === '-e' || n === '-E' || n === '-n' || n === '-f' ||
           (/^['"]/.test(n) && n.length > 2 && !/^['"]\./.test(n))
         if (!isScriptNext || n === "''" || n === '""') return []
+        // `sed -i 'bak' 's/a/b/' f`: a quoted word with a script right after it is the backup suffix.
+        if (/^['"][^\/]*['"]$/.test(n) && /^(?:-e$|['"]?(?:[sy]([\/|#,:@!])[^\s'"]*\1|\/))/.test(args[k + 2]?.raw ?? '')) return []
         const i = args[k]!
         return [{ start: i.start, end: i.end, text: "-i ''" }]
       }),
@@ -661,6 +663,13 @@ const plainValue = (raw: string, home: string | undefined): { name: string; valu
 }
 
 /** The text with every plain use of `name` replaced by `value`; undefined when one cannot be. */
+/** Would an unquoted value, written in between `pre` and `post`, be a brace range or list ({1..$N}), a home folder
+ *  (~$U) or an assignment (a first word a=b)? bash expands braces and tildes before variables. */
+const becomesSyntax = (value: string, pre: string, post: string): boolean =>
+  (/\{[^\s{}]*$/.test(pre) && /^[^\s{}]*\}/.test(post)) ||
+  /(?:^|[\s;&|(:=])~[\w.-]*$/.test(pre) ||
+  (/^[A-Za-z_]\w*(?:\[.*\])?\+?=/.test(value) && /(?:^|[;&|(){}\n!]|\b(?:then|do|else|elif|if|while|until|time))[ \t]*(?:[A-Za-z_]\w*=\S*[ \t]+)*$/.test(pre))
+
 const substitute = (text: string, name: string, value: string, isZsh: boolean): string | undefined => {
   const { refs, ticks, complete } = scanRefs(text)
   // Backticks drop a level of backslashes before the inner command runs: the edit has to be right in that command too.
@@ -681,6 +690,10 @@ const substitute = (text: string, name: string, value: string, isZsh: boolean): 
     if (!r.plain) return undefined
     const t = inlineText(value, r.dq, isZsh)
     if (t === undefined) return undefined
+    // `[[ a =~ $RE ]]`: quoted, the regex would match as plain text.
+    if (!r.dq && t.startsWith("'") && /=~[ \t]+[^ \t]*$/.test(text.slice(0, r.start))) return undefined
+    // Written in, the value would turn into syntax the shell never read in the variable.
+    if (!r.dq && becomesSyntax(value, text.slice(0, r.start), text.slice(r.end))) return undefined
     // `$A$S` with S=x would read `$Ax`: one longer name.
     const p = refs[n - 1]
     if (p?.end === r.start && p.name !== name && /^\$[A-Za-z_]/.test(text.slice(p.start, p.end)) && (isZsh ? /^[A-Za-z0-9_[:]/ : /^[A-Za-z0-9_[]/).test(t)) return undefined

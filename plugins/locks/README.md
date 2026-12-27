@@ -97,7 +97,7 @@ Set them as the Install section shows, or in `settings.json` under `pluginConfig
 | `hard_blocks_off` | empty | Comma-separated ids to switch off, or `all` |
 | `project_locks` | `true` | Read `<project>/.claude/locks.json` too |
 | `permission_log` | `false` | Log each permission prompt that reaches you |
-| `permission_log_path` | `~/.claude/locks/permission-log.jsonl` | Where the log goes |
+| `permission_log_path` | `~/.claude/locks/permission-log.jsonl` | Where the log goes; past 3 MiB it goes on in `permission-log-2.jsonl` |
 
 A log line looks like `{"date":"...","session":"...","pattern":"Bash(npm run:*)","tool":"Bash"}`. The pattern is the narrowest allow rule that would stop that prompt, by the way [Claude Code matches rules](https://code.claude.com/docs/en/permissions#bash):
 
@@ -106,7 +106,7 @@ A log line looks like `{"date":"...","session":"...","pattern":"Bash(npm run:*)"
 | `git -C /x status` | `Bash(git -C /x status:*)`: a prefix, with what comes before the subcommand as written |
 | `python3 x.py`, `bash -c "ls -la"`, `docker run ...`, `npm install x` | the exact text, `Bash(python3 x.py)`: a prefix would let any code run |
 | `FOO=1 npm test`, `setsid npm test`, `find build -delete` | the exact text: no shorter rule is sure to match |
-| `bash -c "rm *.log"`, `curl ... \| sh`, `bash -c "$CMD"` | the command alone, with `"detail":"no rule"`: `*` is a wildcard in every rule, and piped or variable code can be anything |
+| `bash -c "rm *.log"`, `echo x \| sh`, `bash -c "$CMD"` | the command alone, with `"detail":"no rule"`: `*` is a wildcard in every rule, and piped or variable code can be anything |
 
 Comments, loop and `if` keywords, `cd` and lines that only set a variable are read past. Every command in a chain needs its own rule, so a chain is logged under its riskiest command that your user and project settings do not allow yet. A prompt raised by an `ask` rule in your user or project settings is logged under that rule. The plugin never writes your settings.
 

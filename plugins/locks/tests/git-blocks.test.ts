@@ -8,6 +8,13 @@ const blocked: [string, string][] = [
   ['git push --force origin main', 'force-push'],
   ['git push -f origin main', 'force-push'],
   ['git push -fu origin feat', 'force-push'],
+  ['git push -4f origin main', 'force-push'],
+  ['git push -f4 origin main', 'force-push'],
+  ['git push -4d origin old', 'push-delete'],
+  ['bash -ce "git reset --hard"', 'reset-hard'],
+  ['bash -cx "git reset --hard"', 'reset-hard'],
+  ['bash -c -- "git reset --hard"', 'reset-hard'],
+  ['bash --norc -norc -c "git reset --hard"', 'reset-hard'],
   ['git push --force-with-lease origin main', 'force-push'],
   ['git push --force-with-lease=main:abc origin main', 'force-push'],
   ['git push --mirror backup', 'force-push'],
@@ -136,5 +143,5 @@ test('locks-file: a file tool editing a locks.json asks', async ($, on) => {
 
 test('gitBlocks reports each block once, in order', () => {
   expect(gitBlocks('git reset --hard; git clean -f; git reset --hard').map(h => h.id)).toEqual(['reset-hard', 'clean-force'])
-  expect(gitBlocks('git status && git diff')).toEqual([])
+  for (const c of ['git status && git diff', 'git push -4 origin main', 'bash -c "git status"', 'bash -ce -- "git status"']) expect(gitBlocks(c)).toEqual([])
 })

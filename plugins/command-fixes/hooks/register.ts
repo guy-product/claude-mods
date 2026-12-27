@@ -61,6 +61,20 @@ const hostPlatform = (): string | undefined =>
   (globalThis as { process?: { platform?: string } }).process?.platform
 let platformOverride: string | undefined
 
+/** The Git Bash the Bash tool runs on Windows, where the engine's SHELL is empty or a Windows path.
+ *  Never System32's or WindowsApps' bash.exe: those start WSL. */
+const gitBash = async ($: EngineInterface, named: string | undefined): Promise<string | undefined> => {
+  for (const p of [await $.env.get('CLAUDE_CODE_GIT_BASH_PATH').catch(() => undefined), named])
+    if (p && /[\\/]bash\.exe$/i.test(p) && !/[\\/](?:system32|windowsapps)[\\/]/i.test(p)) return p
+  const local = await $.env.get('LOCALAPPDATA').catch(() => undefined)
+  for (const dir of [await $.env.get('ProgramFiles').catch(() => undefined), local && `${local}\\Programs`]) {
+    if (!dir) continue
+    const p = `${dir}\\Git\\bin\\bash.exe`
+    if (await $.fs.exists(p).catch(() => false)) return p
+  }
+  return undefined
+}
+
 const probe = async ($: EngineInterface): Promise<Facts> => {
   // process.platform, or OS=Windows_NT from the engine env (the mod sandbox may hide process).
   let win = (platformOverride ?? hostPlatform()) === 'win32'
@@ -69,8 +83,9 @@ const probe = async ($: EngineInterface): Promise<Facts> => {
   } catch {}
   const fallback: Facts = win ? { ...NO_FACTS, isWindows: true } : NO_FACTS
   try {
-    const shell = await $.env.get('SHELL')
-    if (shell === undefined || !shell.startsWith('/')) return fallback
+    const named = await $.env.get('SHELL')
+    const shell = named?.startsWith('/') ? named : win ? await gitBash($, named) : undefined
+    if (shell === undefined) return fallback
     const { stdout } = await $.process.run([shell, '-i', '-c', PROBE], { timeoutMs: 15_000 })
     const home = await $.env.get('HOME').catch(() => undefined)
     const f = { ...parseProbe(stdout, shell), ...(home && home.startsWith('/') ? { home: home.replace(/\/$/, '') } : {}) }
@@ -187,7 +202,7 @@ export const register: Register = (on, options) => {
       fixed = fixCommand(e.command, f, settings.rules, allows.setup && f.exported ? settings.setupRules : new Set())
       warns = settings.warnTwoRepoCommit ? warnings(e.command) : []
       const inlined = fixed.changes.some(c => SETUP_RULES.has(c.rule))
-      const setup = inlined || !allows.setup ? undefined : setupWarning(e.command)
+      const setup = inlined || !allows.setup || !f.exported ? undefined : setupWarning(e.command)
       if (setup !== undefined) warns.push(setup)
       if (settings.scratchRmNote) {
         seenScratch = scratchRoot(e.command) ?? seenScratch

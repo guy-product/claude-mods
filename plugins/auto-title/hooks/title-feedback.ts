@@ -77,7 +77,8 @@ const STYLES = new RegExp(
   + String.raw`(?:bold|italic|underlined|center(?:ed)?|centred?|aligned|align|(?:in|on|at|to|above|below|under|inside|next)\b|top|bottom|left|right|sticky|fixed`
   + String.raw`|visible|hidden|shown|displayed|removed|clickable|editable|optional|required|responsive|translated|truncated|wrapped|escaped`
   + String.raw`|(?:big|small|larg|dark|light|thick|thin|wid|narrow)(?:e|er|ger)?|uppercase|lowercase|capitalized|(?:upper|lower|all)[\s-]+(?:case|caps)`
-  + String.raw`|black|white|gray|grey|red|green|blue|yellow|orange|purple|pink|\d+\s*(?:px|r?em|pt)|h[1-6])\b`,
+  + String.raw`|black|white|gray|grey|red|green|blue|yellow|orange|purple|pink|\d+\s*(?:px|r?em|pt)|h[1-6])\b`
+  + String.raw`(?<=\b(?:in|on|at|to|above|below|under|inside|next)|(?=\s*(?:$|[.,;:!?])|\s+(?:of|with|from|in|on|at|to|for|by|when|if|after|before|and|or|but|like|than)\b))`,
 )
 // What follows "call this chat ..." when it is code being called, not a session being named.
 const CALLED = new RegExp(
@@ -137,9 +138,12 @@ const trimChars = (s: string, chars: string): string => {
   return s.slice(a, b)
 }
 
+// After "this", API, hook or route is code only when the words after it read as a call, not as a name.
+const ENDS = /^[\w-]+(?=\s*(?:$|[.,;:!?(])|\s+(?:of|with|without|from|in|on|at|to|for|by|via|using|when|if|once|until|after|before|and|or|but|then|again|twice|directly|is|was|it)\b)/i
+const PREP = /^(?:with|without|from|in|on|at|to|for|by|via|using|when|if|once|until|after|before|and|or|then|again|twice|directly|is|was|it)\s/
 /** Is "call the chat ..." about code? After "the", only a quoted or a capitalized title names the session. */
 const isCode = (call: string | undefined, rest: string): boolean =>
-  call !== undefined && (CALLED.test(rest) || (call.toLowerCase() === 'the' && !/^["“`']/.test(rest) && !LOOKS_NAMED.test(rest)))
+  call !== undefined && ((CALLED.test(rest) && (call.toLowerCase() === 'the' || PREP.test(rest) || ENDS.test(rest) || /^Completions? API/.test(rest))) || (call.toLowerCase() === 'the' && !/^["“`']/.test(rest) && !LOOKS_NAMED.test(rest)))
 
 /** What a prompt says about the session title, or undefined when it says nothing about it. */
 export const titleFeedback = (own: string): TitleFeedback | undefined => {
@@ -197,7 +201,9 @@ export const withCorrection = (text: string, own: string, current: string, date:
     const above = withCorrection(`${lines.slice(0, next).join('\n').replace(/\s+$/, '')}\n`, own, current, date)
     return above === undefined ? undefined : `${above}\n${lines.slice(next).join('\n')}`
   }
-  if (text.replace(/\n+$/, '').endsWith(quoted)) return undefined
+  // The whole last entry, not the last line of a longer one.
+  const kept = text.replace(/\n+$/, '')
+  if (kept.endsWith(quoted) && !/(?:^|\n)  > [^\n]*\n$/.test(kept.slice(0, -quoted.length))) return undefined
   const head = `- ${date}${current ? `, title was "${current}"` : ''}:`
   let add = ''
   if (at < 0) {

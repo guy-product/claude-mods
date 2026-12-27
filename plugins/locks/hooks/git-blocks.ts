@@ -66,8 +66,8 @@ export function gitBlock(args: string[]): Hit | undefined {
   const hit = (id: BlockId, what: string): Hit => ({ id, what: what.trim() })
   switch (sub) {
     case 'push': {
-      if (has(/^(--force|--force-w[a-z-]*(=.*)?)$/) || has(MIRROR) || has(/^-[a-zA-Z]*f[a-zA-Z]*$/)) return hit('force-push', `git push ${flags.join(' ')}`)
-      if (has(PUSH_DELETE) || has(PUSH_PRUNE) || has(/^-[a-zA-Z]*d[a-zA-Z]*$/)) return hit('push-delete', `git push ${flags.join(' ')}`)
+      if (has(/^(--force|--force-w[a-z-]*(=.*)?)$/) || has(MIRROR) || has(/^-[a-zA-Z0-9]*f[a-zA-Z0-9]*$/)) return hit('force-push', `git push ${flags.join(' ')}`)
+      if (has(PUSH_DELETE) || has(PUSH_PRUNE) || has(/^-[a-zA-Z0-9]*d[a-zA-Z0-9]*$/)) return hit('push-delete', `git push ${flags.join(' ')}`)
       const ops: string[] = []
       for (let i = 0; i < rest.length; i++) {
         const a = rest[i] ?? ''
@@ -124,8 +124,10 @@ export function gitBlock(args: string[]): Hit | undefined {
 function shellText(w: string[]): string | undefined {
   const head = headOf(w[0])
   if (SHELLS.has(head)) {
-    const ci = w.slice(1).findIndex(a => /^-[a-z]*c$/.test(a))
-    return ci >= 0 ? w[ci + 2] ?? '' : undefined
+    // -ce and -xc too; bash also takes its long options with one dash.
+    const ci = w.slice(1).findIndex(a => /^-(?!norc$|rcfile$)[a-z]*c[a-z]*$/.test(a))
+    if (ci < 0) return undefined
+    return (w[ci + 2] === '--' ? w[ci + 3] : w[ci + 2]) ?? ''
   }
   if (head === 'eval') return w.slice(1).join(' ')
   if (head === 'trap') return w[1] === '--' ? w[2] : w[1]

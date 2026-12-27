@@ -56,6 +56,23 @@ test('an ask-rule prompt is logged under that rule', { options: { permission_log
   expect(l[0].detail).toBe('ask rule')
 })
 
+test('a log that cannot be read keeps its lines', { options: { permission_log: true } }, async ($, on) => {
+  const eng = engine(on, { answer: 'none', unreadable: LOG, files: { [LOG]: '{"old":1}\n' } })
+  mock.clock(on)
+  await ask($, 'Bash', { command: 'npm run build' })
+  expect(eng.files.get(LOG)).toBe('{"old":1}\n')
+})
+
+test('a log past 3 MiB goes on in a second file', { options: { permission_log: true } }, async ($, on) => {
+  const full = `${'x'.repeat(3 * 1024 * 1024)}\n`
+  const eng = engine(on, { answer: 'none', files: { [LOG]: full } })
+  mock.clock(on)
+  await ask($, 'Read', { file_path: '/x' })
+  await ask($, 'Read', { file_path: '/y' })
+  expect(eng.files.get(LOG)).toBe(full)
+  expect(lines(eng.files, LOG.replace('.jsonl', '-2.jsonl'))).toHaveLength(2)
+})
+
 test('pattern normalization', () => {
   expect(patternOf('Bash', { command: 'git push origin main' })).toBe('Bash(git push:*)')
   expect(patternOf('Bash', { command: 'git -C /x status' })).toBe('Bash(git -C /x status:*)')

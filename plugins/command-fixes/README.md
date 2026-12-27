@@ -58,7 +58,7 @@ All optional; set them as the Install section shows.
 ## Limits
 
 - Bash tool only; PowerShell tool commands are not touched.
-- The shell is read from `$SHELL` with one interactive probe at session start; a slow `.zshrc` delays the first command up to 15 seconds.
+- The shell is read from `$SHELL`, or is Git Bash on Windows, with one interactive probe at session start; a slow `.zshrc` delays the first command up to 15 seconds.
 - Commands with a heredoc are only fixed before the heredoc starts.
 - A rewritten command adds one line to Claude's context naming the rule.
 
