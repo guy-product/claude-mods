@@ -129,6 +129,7 @@ test('sed -i near-misses stay', () => {
   same('sed -i "" "s/a/b/" f')
   same("sed -i .bak 's/a/b/' f")
   same("sed -i '.bak' 's/a/b/' f")
+  for (const s of ["'1d'", "'s|foo|bar|g'", "'$d'"]) expect(fix(`sed -i ${s} /tmp/list.txt`)).toBe(`sed -i '' ${s} /tmp/list.txt`)
   for (const suffix of ["'bak'", "'~'", "'_old'", '"$BAK"']) same(`sed -i ${suffix} 's/a/b/' f`)
   expect(fix(`sed -i '1d' "my file.txt"`)).toBe(`sed -i '' '1d' "my file.txt"`)
   expect(fix(`sed -i "s/a/$B/" f`)).toBe(`sed -i '' "s/a/$B/" f`)

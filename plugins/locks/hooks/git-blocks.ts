@@ -124,10 +124,19 @@ export function gitBlock(args: string[]): Hit | undefined {
 function shellText(w: string[]): string | undefined {
   const head = headOf(w[0])
   if (SHELLS.has(head)) {
-    // -ce and -xc too; bash also takes its long options with one dash.
-    const ci = w.slice(1).findIndex(a => /^-(?!norc$|rcfile$)[a-z]*c[a-z]*$/.test(a))
-    if (ci < 0) return undefined
-    return (w[ci + 2] === '--' ? w[ci + 3] : w[ci + 2]) ?? ''
+    // Options come first, -c in any cluster of them (-ce, -xc, -co pipefail); the command is the first word after them.
+    let hasC = false
+    let i = 1
+    for (; /^[-+]/.test(w[i] ?? ''); i++) {
+      const a = w[i] ?? ''
+      if (a === '--' || a === '-') { i++; break }
+      if (/^--?(?:rcfile|init-file)$/.test(a)) i++
+      else if (!/^--|^-(?:norc|restricted|login|noprofile|noediting|posix|verbose|debugger)$/.test(a)) {
+        if (/^-[a-zA-Z]*c/.test(a)) hasC = true
+        i += a.match(/[oO]/g)?.length ?? 0 // -o and -O each take a word
+      }
+    }
+    return hasC ? w[i] ?? '' : undefined
   }
   if (head === 'eval') return w.slice(1).join(' ')
   if (head === 'trap') return w[1] === '--' ? w[2] : w[1]

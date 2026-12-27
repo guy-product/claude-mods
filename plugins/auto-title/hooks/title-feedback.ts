@@ -74,7 +74,7 @@ const DIRECTS = new RegExp(
 // Words that style a title on a page: "the title should be bold". Lowercase only: "Dark Mode" is a name.
 const STYLES = new RegExp(
   String.raw`^(?:(?:also|always|all|not|more|a\s+bit|slightly|vertically|horizontally|left|right)[\s-]+)*`
-  + String.raw`(?:bold|italic|underlined|center(?:ed)?|centred?|aligned|align|(?:in|on|at|to|above|below|under|inside|next)\b|top|bottom|left|right|sticky|fixed`
+  + String.raw`(?:bold|italic|underlined|center(?:ed)?|centred?|aligned|align|(?:in|on|at|to|above|below|under|inside|next)\b(?!-)|top|bottom|left|right|sticky|fixed`
   + String.raw`|visible|hidden|shown|displayed|removed|clickable|editable|optional|required|responsive|translated|truncated|wrapped|escaped`
   + String.raw`|(?:big|small|larg|dark|light|thick|thin|wid|narrow)(?:e|er|ger)?|uppercase|lowercase|capitalized|(?:upper|lower|all)[\s-]+(?:case|caps)`
   + String.raw`|black|white|gray|grey|red|green|blue|yellow|orange|purple|pink|\d+\s*(?:px|r?em|pt)|h[1-6])\b`

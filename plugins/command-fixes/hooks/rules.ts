@@ -383,7 +383,7 @@ export const RULES: Rule[] = [
           (/^['"]/.test(n) && n.length > 2 && !/^['"]\./.test(n))
         if (!isScriptNext || n === "''" || n === '""') return []
         // `sed -i 'bak' 's/a/b/' f`: a quoted word with a script right after it is the backup suffix.
-        if (/^['"][^\/]*['"]$/.test(n) && /^(?:-e$|['"]?(?:[sy]([\/|#,:@!])[^\s'"]*\1|\/))/.test(args[k + 2]?.raw ?? '')) return []
+        if (/^['"][^\/]*['"]$/.test(n) && args[k + 3] !== undefined && /^(?:-e$|['"]?(?:[sy]([\/|#,:@!])[^\s'"]*\1|\/))/.test(args[k + 2]?.raw ?? '')) return []
         const i = args[k]!
         return [{ start: i.start, end: i.end, text: "-i ''" }]
       }),
@@ -665,10 +665,20 @@ const plainValue = (raw: string, home: string | undefined): { name: string; valu
 /** The text with every plain use of `name` replaced by `value`; undefined when one cannot be. */
 /** Would an unquoted value, written in between `pre` and `post`, be a brace range or list ({1..$N}), a home folder
  *  (~$U) or an assignment (a first word a=b)? bash expands braces and tildes before variables. */
-const becomesSyntax = (value: string, pre: string, post: string): boolean =>
+const becomesSyntax = (value: string, pre: string, post: string, ref: string): boolean => {
+  // The shell word the use sits in: what stands before it and after it.
+  const w = lex(pre + ref + post).words.find(x => x.start <= pre.length && pre.length + ref.length <= x.end)
+  const before = w ? pre.slice(w.start) : ''
+  const after = w ? post.slice(0, w.end - pre.length - ref.length) : ''
+  const bare = before.replace(/"(?:[^"\\]|\\.)*"|'[^']*'|\\.|\$\{[^}]*\}/g, '')
+  const open = (bare.match(/\{/g)?.length ?? 0) - (bare.match(/\}/g)?.length ?? 0)
+  return open > 0 || // in a brace group of its word, also past a quoted space or a nested group
+  (/^\$[A-Za-z_]/.test(ref) && /^\{\w/.test(after)) || // $P{1,2}: the braces expand first, then bash reads $P1 and $P2
+  /(?:^|[:=])~[^\/:]*$/.test(before) ||
   (/\{[^\s{}]*$/.test(pre) && /^[^\s{}]*\}/.test(post)) ||
-  /(?:^|[\s;&|(:=])~[\w.-]*$/.test(pre) ||
+  /(?:^|[\s;&|(:=<>])~[\w.+-]*$/.test(pre) ||
   (/^[A-Za-z_]\w*(?:\[.*\])?\+?=/.test(value) && /(?:^|[;&|(){}\n!]|\b(?:then|do|else|elif|if|while|until|time))[ \t]*(?:[A-Za-z_]\w*=\S*[ \t]+)*$/.test(pre))
+}
 
 const substitute = (text: string, name: string, value: string, isZsh: boolean): string | undefined => {
   const { refs, ticks, complete } = scanRefs(text)
@@ -692,8 +702,10 @@ const substitute = (text: string, name: string, value: string, isZsh: boolean): 
     if (t === undefined) return undefined
     // `[[ a =~ $RE ]]`: quoted, the regex would match as plain text.
     if (!r.dq && t.startsWith("'") && /=~[ \t]+[^ \t]*$/.test(text.slice(0, r.start))) return undefined
+    // `[[ x == $P ]]`, `case x in $P)`: quoted, a backslash in the pattern is plain text.
+    if (!r.dq && value.includes('\\') && /\[\[|\bcase\b/.test(text)) return undefined
     // Written in, the value would turn into syntax the shell never read in the variable.
-    if (!r.dq && becomesSyntax(value, text.slice(0, r.start), text.slice(r.end))) return undefined
+    if (!r.dq && becomesSyntax(value, text.slice(0, r.start), text.slice(r.end), text.slice(r.start, r.end))) return undefined
     // `$A$S` with S=x would read `$Ax`: one longer name.
     const p = refs[n - 1]
     if (p?.end === r.start && p.name !== name && /^\$[A-Za-z_]/.test(text.slice(p.start, p.end)) && (isZsh ? /^[A-Za-z0-9_[:]/ : /^[A-Za-z0-9_[]/).test(t)) return undefined
@@ -971,7 +983,7 @@ export const setupWarning = (command: string): string | undefined => {
   const head = /^\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?(\S+)/.exec(command)?.[1] ?? ''
   const tag = '[setup-prefix]'
   if (/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(head)) {
-    return `command-fixes: this command opens with the assignment \`${head.slice(0, 60)}\` and was not rewritten (its value is not plain, it is set only when a step before it succeeds or only in a background job, the next step reads the exit status it sets, it changes later, the shell or a program may read it, or a delete, push or kill is in the command). No allow rule matches past a one-off variable, so write the value out in each command next time ${tag}`
+    return `command-fixes: this command opens with the assignment \`${head.slice(0, 60)}\` and was not rewritten (its value is not plain, it is set only when a step before it succeeds or only in a background job, the next step reads the exit status it sets, it changes later, the shell or a program may read it, written out it would read as a pattern, a brace list, a home folder or an assignment, or a delete, push or kill is in the command). No allow rule matches past a one-off variable, so write the value out in each command next time ${tag}`
   }
   if (head === 'export') {
     return `command-fixes: \`export\` changes the environment of every later step, so it is not inlined. No allow rule matches it; next time call the tool by its full path (for example ~/.local/.../bin/pnpm) instead of exporting PATH ${tag}`

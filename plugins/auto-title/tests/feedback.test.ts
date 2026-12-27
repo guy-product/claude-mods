@@ -63,9 +63,9 @@ test('"call the session X" still names it', () => {
 })
 
 test('a lowercase name that opens like a style or a call still counts as a comment on the title', () => {
-  for (const name of ['top 10 customers', 'dark mode fix', 'big query migration', 'small fixes'])
+  for (const name of ['top 10 customers', 'dark mode fix', 'big query migration', 'small fixes', 'in-app billing', 'on-call rota'])
     expect(titleFeedback(`the title should be ${name}`)).toEqual({ kind: 'judge' })
-  expect(titleFeedback('the title should be bold')).toBeUndefined()
+  for (const look of ['bold', 'in the header', 'hidden on mobile']) expect(titleFeedback(`the title should be ${look}`)).toBeUndefined()
   expect(titleFeedback('call this session API cleanup')).toEqual({ kind: 'name', title: 'API cleanup' })
   expect(titleFeedback('call this session hook cleanup')).toEqual({ kind: 'name', title: 'hook cleanup' })
   expect(titleFeedback('call this chat API with the new key')).toBeUndefined()
