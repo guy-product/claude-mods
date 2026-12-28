@@ -1,10 +1,10 @@
 # command-fixes
 
-Rewrites shell commands Claude keeps getting wrong before they run, so it skips the error and the retry.
+Fixes shell commands Claude keeps getting wrong, before they run.
 
-- Fixes for zsh, macOS and Git Bash, such as `python` on a Mac that only has `python3`
-- Writes out one-off variables and simple loops, so your allow rules match each command
-- Commands that delete, push, kill or force are never rewritten
+- It covers zsh, macOS and Git Bash. On a Mac that only has `python3`, `python` becomes `python3`
+- It replaces one-off variables and simple loops with the full commands, so your allow rules match
+- It never rewrites a command that deletes, pushes, kills or forces
 
 ## Install
 

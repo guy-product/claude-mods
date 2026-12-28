@@ -1,9 +1,9 @@
 # locks
 
-Guard rails on Claude's tool calls: one small JSON file says what Claude must ask about and what it is refused.
+You list what Claude must ask you about, and what it may not do, in one small JSON file.
 
-- Refuses the git commands that destroy work from the start: force pushes, `reset --hard`, `clean -f` and the rest
-- Reads the command, so it catches `bash -c "git push -f"` and lets a commit message that says "push --force" pass
+- Out of the box it refuses the git commands that destroy work, such as force pushes, `reset --hard` and `clean -f`
+- It parses the command, so it catches `bash -c "git push -f"` and passes a commit message that says "push --force"
 - Your own rows go in `~/.claude/locks.json`, or `.claude/locks.json` in a project
 
 ## Install
@@ -12,6 +12,6 @@ Guard rails on Claude's tool calls: one small JSON file says what Claude must as
 claude plugin install locks --marketplace guy-product/claude-mods
 ```
 
-It is a guard rail, not a sandbox.
+A lock can be worked around, so use Claude Code's sandboxing for real isolation.
 
 [Writing rows, every block, options and limits](docs/guide.md)
