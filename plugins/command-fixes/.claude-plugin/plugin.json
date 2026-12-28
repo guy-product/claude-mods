@@ -21,7 +21,7 @@
       "type": "string",
       "multiple": true,
       "title": "Rules to turn off",
-      "description": "Rule names never to apply, for example zsh-equals-word or gitbash-clip-utf8, or a note tag such as setup-prefix. The README lists every rule.",
+      "description": "Rule names never to apply, for example zsh-equals-word or gitbash-clip-utf8, or a note tag such as setup-prefix. docs/guide.md lists every rule.",
       "required": false,
       "default": []
     },
